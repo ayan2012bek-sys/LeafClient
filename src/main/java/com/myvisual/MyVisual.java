@@ -22,6 +22,9 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.ColorParticleOption;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -50,6 +53,12 @@ public class MyVisual implements ClientModInitializer {
         final String id, name;
         final String[] options;
         int value;
+        boolean isSlider;
+
+        Setting slider() {
+            isSlider = true;
+            return this;
+        }
 
         Setting(String id, String name, int def, String... options) {
             this.id = id;
@@ -82,8 +91,8 @@ public class MyVisual implements ClientModInitializer {
     }
 
     static final Module MARKER = new Module("marker", "Маркер цели", 0, true, color(0),
-            new Setting("size", "Размер", 1, "Малый", "Средний", "Большой"),
-            new Setting("speed", "Вращение", 1, "Нет", "Медленно", "Быстро"),
+            new Setting("size", "Размер", 2, "1", "2", "3", "4", "5", "6", "7", "8", "9").slider(),
+            new Setting("speed", "Вращение", 2, "0", "1", "2", "3", "4", "5").slider(),
             new Setting("shape", "Форма", 0, "Уголки", "Квадрат", "Ромб", "Череп"),
             new Setting("info", "Ник и здоровье", 0, "Да", "Нет"),
             new Setting("dist", "Расстояние", 0, "Да", "Нет"),
@@ -91,10 +100,10 @@ public class MyVisual implements ClientModInitializer {
     static final Module SOUND = new Module("sound", "Звук удара", 0, true,
             new Setting("tone", "Тон", 1, "Низкий", "Средний", "Высокий"));
     static final Module WEATHER = new Module("weather", "Своя погода", 0, false,
-            new Setting("type", "Погода", 0, "Ясно", "Дождь", "Гроза", "Снег", "Листья"));
+            new Setting("type", "Погода", 0, "Ясно", "Дождь", "Гроза", "Снег", "Осень"));
     static final Module CROSS = new Module("cross", "Прицел", 1, true, color(1),
-            new Setting("length", "Длина", 1, "Короткий", "Средний", "Длинный"),
-            new Setting("width", "Толщина", 0, "1", "2", "3"));
+            new Setting("length", "Длина", 3, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10").slider(),
+            new Setting("width", "Толщина", 0, "1", "2", "3", "4").slider());
     static final Module KEYS = new Module("keys", "Keystrokes", 1, true, color(5));
     static final Module FPS = new Module("fps", "FPS", 3, true, color(0));
     static final Module COORDS = new Module("coords", "Координаты", 1, true, color(5));
@@ -159,7 +168,10 @@ public class MyVisual implements ClientModInitializer {
                 combo = 0;
             }
             lastHurt = mc.player.hurtTime;
-            if (WEATHER.on && !mc.isPaused()) thunder(mc);
+            if (WEATHER.on && !mc.isPaused()) {
+                thunder(mc);
+                falling(mc);
+            }
             if (pearlPressed && PEARL.on && mc.screen == null) throwPearl(mc);
             extras(mc);
             if (mc.player.isDeadOrDying()) {
@@ -299,10 +311,10 @@ public class MyVisual implements ClientModInitializer {
         float y = (float) (g.guiHeight() / 2.0 - to.dot(up) / depth * scale);
 
         int color = target.hurtTime > 0 ? 0xFFFFFFFF : COLORS[MARKER.settings[0].value];
-        int size = 8 + MARKER.settings[1].value * 4;
+        int size = 6 + MARKER.settings[1].value * 2;
         int speed = MARKER.settings[2].value;
-        float angle = speed == 0 ? 0 : (System.currentTimeMillis() % (4000 / speed))
-                / (float) (4000 / speed) * (float) (Math.PI * 2);
+        float angle = speed == 0 ? 0 : (System.currentTimeMillis() % (8000 / speed))
+                / (float) (8000 / speed) * (float) (Math.PI * 2);
 
         int shape = MARKER.settings[3].value;
         if (MARKER.settings[6].value == 0) size += target.hurtTime / 2;
@@ -338,7 +350,7 @@ public class MyVisual implements ClientModInitializer {
 
     private static void drawCrosshair(GuiGraphics g) {
         int color = COLORS[CROSS.settings[0].value];
-        int len = 3 + CROSS.settings[1].value * 2;
+        int len = 2 + CROSS.settings[1].value;
         int t = 1 + CROSS.settings[2].value;
         int x = g.guiWidth() / 2 - t / 2, y = g.guiHeight() / 2 - t / 2;
         g.fill(x - 2 - len, y, x - 2, y + t, color);
@@ -378,6 +390,26 @@ public class MyVisual implements ClientModInitializer {
         }
     }
 
+    // Снег и осенние листья падают в мире вокруг игрока, только под открытым небом
+    private static void falling(Minecraft mc) {
+        int type = WEATHER.settings[0].value;
+        if (type < 3) return;
+        var random = mc.level.getRandom();
+        int[] autumn = {0xFFFF8C1A, 0xFFE5531A, 0xFFFFC23D};
+        for (int i = 0; i < (type == 3 ? 40 : 6); i++) {
+            double x = mc.player.getX() + random.nextDouble() * 32 - 16;
+            double y = mc.player.getY() + 2 + random.nextDouble() * 10;
+            double z = mc.player.getZ() + random.nextDouble() * 32 - 16;
+            if (!mc.level.canSeeSky(BlockPos.containing(x, y, z))) continue;
+            if (type == 3) {
+                mc.level.addParticle(ParticleTypes.SNOWFLAKE, true, true, x, y, z, 0, -0.08, 0);
+            } else {
+                mc.level.addParticle(ColorParticleOption.create(ParticleTypes.TINTED_LEAVES,
+                        autumn[random.nextInt(3)]), true, true, x, y, z, 0, 0, 0);
+            }
+        }
+    }
+
     private static void throwPearl(Minecraft mc) {
         var inventory = mc.player.getInventory();
         for (int slot = 0; slot < 9; slot++) {
@@ -392,7 +424,8 @@ public class MyVisual implements ClientModInitializer {
 
     private static void extras(Minecraft mc) {
         long now = System.currentTimeMillis();
-        if (victim != null && victim.isDeadOrDying() && now - victimHit < 5000) {
+        boolean recent = victim != null && now - victimHit < 3000;
+        if (recent && (victim.isDeadOrDying() || victim.isRemoved() || victim.isSpectator())) {
             if (KILL.on) {
                 killPos = victim.position().add(0, 1, 0);
                 killStart = now;
@@ -443,22 +476,6 @@ public class MyVisual implements ClientModInitializer {
         if (mc.player == null || mc.level == null) return;
         long now = System.currentTimeMillis();
 
-        int type = WEATHER.settings[0].value;
-        if (WEATHER.on && type >= 3 && mc.level.canSeeSky(mc.player.blockPosition().above())) {
-            int w = g.guiWidth(), h = g.guiHeight();
-            for (int i = 0; i < (type == 3 ? 90 : 35); i++) {
-                double speed = 0.025 + (i % 7) * 0.006;
-                float y = (float) ((now * speed + i * 53) % (h + 10)) - 5;
-                float x = (float) ((i * 97 + Math.sin(now / 700.0 + i) * 14 + w) % w);
-                if (type == 3) {
-                    box(g, x, y, 1, 0xCCFFFFFF);
-                } else {
-                    int color = i % 3 == 0 ? 0xDDFF8C1A : i % 3 == 1 ? 0xDDE5531A : 0xDDFFC23D;
-                    g.fill((int) x, (int) y, (int) x + 5, (int) y + 3, color);
-                    g.fill((int) x + 1, (int) y + 3, (int) x + 4, (int) y + 4, color);
-                }
-            }
-        }
         if (!mc.options.getCameraType().isFirstPerson()) return;
 
         if (JUMP.on && jumpPos != null && now - jumpStart < 700) {
@@ -680,26 +697,28 @@ public class MyVisual implements ClientModInitializer {
         }
     }
 
+    record Hit(int x, int y, int w, int h, Module module, Setting setting, int option) {
+        boolean contains(double mx, double my) {
+            return mx >= x && mx < x + w && my >= y && my < y + h;
+        }
+    }
+
     static class Menu extends Screen {
-        private int tab;
+        private int tab, scroll, maxScroll;
         private Module opened;
+        private Hit sliding;
+        private final List<Hit> hits = new ArrayList<>();
 
         Menu() {
             super(Component.literal("LeafClient"));
         }
 
         private int left() {
-            return width / 2 - 182;
+            return width / 2 - 125;
         }
 
         private int top() {
-            return height / 2 - 95;
-        }
-
-        private List<Module> shown() {
-            List<Module> list = new ArrayList<>();
-            for (Module m : MODULES) if (m.tab == tab) list.add(m);
-            return list;
+            return height / 2 - 105;
         }
 
         private static void card(GuiGraphics g, int x, int y, int w, int h, int color) {
@@ -711,48 +730,81 @@ public class MyVisual implements ClientModInitializer {
         @Override
         public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
             super.render(g, mouseX, mouseY, delta);
+            hits.clear();
             int left = left(), top = top();
-            card(g, left, top, 232, 190, 0xF0161311);
+            card(g, left, top, 250, 210, 0xF0161311);
             g.drawString(font, "🍂 LeafClient", left + 10, top + 8, 0xFFFF8C1A);
             for (int i = 0; i < TABS.length; i++) {
-                int x = left + 8 + i * 55;
-                card(g, x, top + 22, 51, 16, i == tab ? 0xFFFF8C1A : 0xFF2A2421);
-                g.drawCenteredString(font, TABS[i], x + 25, top + 26, 0xFFFFFFFF);
+                int x = left + 8 + i * 59;
+                card(g, x, top + 22, 56, 16, i == tab ? 0xFFFF8C1A : 0xFF2A2421);
+                g.drawCenteredString(font, TABS[i], x + 28, top + 26, 0xFFFFFFFF);
             }
-            List<Module> list = shown();
-            for (int i = 0; i < list.size(); i++) {
-                Module m = list.get(i);
-                int x = left + 8 + (i % 2) * 110, y = top + 46 + (i / 2) * 34;
-                card(g, x, y, 106, 30, m == opened ? 0xFF3D322A : 0xFF231E1B);
-                g.drawString(font, font.plainSubstrByWidth(m.name, 98), x + 5, y + 4, 0xFFFFFFFF);
-                card(g, x + 78, y + 17, 22, 9, m.on ? 0xFFFF8C1A : 0xFF55504C);
-                int knob = m.on ? x + 91 : x + 80;
-                g.fill(knob, y + 18, knob + 7, y + 25, 0xFFFFFFFF);
-            }
-            if (opened != null) {
-                int x = left + 236, y = top + 6;
-                card(g, x, top, 128, 12 + Math.max(1, opened.settings.length) * 25, 0xF0161311);
-                if (opened.settings.length == 0) {
-                    g.drawString(font, "Нет настроек", x + 8, y + 4, 0xFF9E9E9E);
+
+            g.enableScissor(left, top + 43, left + 250, top + 195);
+            int y = top + 44 - scroll;
+            for (Module m : MODULES) {
+                if (m.tab != tab) continue;
+                card(g, left + 8, y, 234, 20, m == opened ? 0xFF3D322A : 0xFF231E1B);
+                g.drawString(font, m.name, left + 15, y + 6, 0xFFFFFFFF);
+                if (m.settings.length > 0 || m == PEARL) {
+                    g.drawString(font, m == opened ? "▲" : "▼", left + 190, y + 6, 0xFF9E9E9E);
                 }
-                for (Setting s : opened.settings) {
-                    g.drawString(font, s.name, x + 8, y, 0xFFBBBBBB);
-                    g.drawString(font, s.options[s.value], x + 8, y + 10, 0xFFFF8C1A);
-                    int knob = x + 8 + 108 * s.value / (s.options.length - 1);
-                    g.fill(x + 8, y + 20, x + 120, y + 22, 0xFF55504C);
-                    g.fill(x + 8, y + 20, knob, y + 22, 0xFFFF8C1A);
-                    g.fill(knob - 2, y + 18, knob + 3, y + 24, 0xFFFFFFFF);
-                    y += 25;
+                card(g, left + 210, y + 5, 24, 10, m.on ? 0xFFFF8C1A : 0xFF55504C);
+                int knob = m.on ? left + 224 : left + 212;
+                g.fill(knob, y + 6, knob + 8, y + 14, 0xFFFFFFFF);
+                hits.add(new Hit(left + 8, y, 234, 20, m, null, 0));
+                y += 23;
+                if (m == opened) y = drawSettings(g, m, y);
+            }
+            g.disableScissor();
+            maxScroll = Math.max(0, y + scroll - (top + 195));
+            scroll = Math.min(scroll, maxScroll);
+            g.drawCenteredString(font, "ПКМ: настройки   колёсико: листать",
+                    left + 125, top + 198, 0xFF777777);
+        }
+
+        private int drawSettings(GuiGraphics g, Module m, int y) {
+            int left = left();
+            for (Setting s : m.settings) {
+                if (s.isSlider) {
+                    g.drawString(font, s.name + ": " + s.options[s.value],
+                            left + 18, y, 0xFFBBBBBB);
+                    int x = left + 18, w = 214;
+                    int knob = x + w * s.value / (s.options.length - 1);
+                    g.fill(x, y + 13, x + w, y + 15, 0xFF55504C);
+                    g.fill(x, y + 13, knob, y + 15, 0xFFFF8C1A);
+                    g.fill(knob - 2, y + 11, knob + 3, y + 17, 0xFFFFFFFF);
+                    hits.add(new Hit(x, y + 8, w, 12, m, s, -1));
+                    y += 23;
+                    continue;
                 }
+                g.drawString(font, s.name, left + 18, y, 0xFFBBBBBB);
+                y += 11;
+                int x = left + 18;
+                for (int i = 0; i < s.options.length; i++) {
+                    int w = font.width(s.options[i]) + 10;
+                    if (x + w > left + 238) {
+                        x = left + 18;
+                        y += 16;
+                    }
+                    card(g, x, y, w, 13, s.value == i ? 0xFFFF8C1A : 0xFF2A2421);
+                    g.drawString(font, s.options[i], x + 5, y + 3, 0xFFFFFFFF);
+                    hits.add(new Hit(x, y, w, 13, m, s, i));
+                    x += w + 4;
+                }
+                y += 18;
             }
-            if (opened == PEARL) {
-                g.drawCenteredString(font, "Может быть запрещено на сервере.",
-                        left + 116, top + 154, 0xFFFF5555);
-                g.drawCenteredString(font, "Если не боишься за акк, юзай.",
-                        left + 116, top + 164, 0xFFFF5555);
+            if (m == PEARL) {
+                g.drawString(font, "Может быть запрещено на сервере.", left + 18, y, 0xFFFF5555);
+                g.drawString(font, "Если не боишься за акк, юзай.", left + 18, y + 10, 0xFFFF5555);
+                y += 23;
             }
-            g.drawCenteredString(font, "ЛКМ: вкл/выкл   ПКМ: настройки",
-                    left + 116, top + 178, 0xFF777777);
+            return y;
+        }
+
+        private void slide(Hit hit, double mx) {
+            double part = Math.max(0, Math.min(1, (mx - hit.x()) / hit.w()));
+            hit.setting().value = (int) Math.round(part * (hit.setting().options.length - 1));
         }
 
         @Override
@@ -760,40 +812,55 @@ public class MyVisual implements ClientModInitializer {
             double mx = event.x(), my = event.y();
             int left = left(), top = top();
             for (int i = 0; i < TABS.length; i++) {
-                int x = left + 8 + i * 55;
-                if (mx >= x && mx < x + 51 && my >= top + 22 && my < top + 38) {
+                int x = left + 8 + i * 59;
+                if (mx >= x && mx < x + 56 && my >= top + 22 && my < top + 38) {
                     tab = i;
+                    scroll = 0;
                     opened = null;
                     return true;
                 }
             }
-            List<Module> list = shown();
-            for (int i = 0; i < list.size(); i++) {
-                Module m = list.get(i);
-                int x = left + 8 + (i % 2) * 110, y = top + 46 + (i / 2) * 34;
-                if (mx < x || mx >= x + 106 || my < y || my >= y + 30) continue;
-                if (event.button() == 1) {
-                    opened = opened == m ? null : m;
+            if (my < top + 43 || my >= top + 195) return false;
+            for (Hit hit : hits) {
+                if (!hit.contains(mx, my)) continue;
+                Module m = hit.module();
+                if (hit.setting() == null) {
+                    if (event.button() == 1) {
+                        opened = opened == m ? null : m;
+                    } else {
+                        m.on = !m.on;
+                        if (m == PEARL && m.on) opened = m;
+                    }
+                } else if (hit.setting().isSlider) {
+                    sliding = hit;
+                    slide(hit, mx);
                 } else {
-                    m.on = !m.on;
-                    if (m == PEARL) opened = m;
-                    save();
+                    hit.setting().value = hit.option();
                 }
+                save();
                 return true;
             }
-            if (opened != null) {
-                int x = left + 236, y = top + 6;
-                for (Setting s : opened.settings) {
-                    if (mx >= x && mx < x + 128 && my >= y && my < y + 25) {
-                        double part = Math.max(0, Math.min(1, (mx - x - 8) / 112.0));
-                        s.value = (int) Math.round(part * (s.options.length - 1));
-                        save();
-                        return true;
-                    }
-                    y += 25;
-                }
-            }
             return false;
+        }
+
+        @Override
+        public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+            if (sliding == null) return false;
+            slide(sliding, event.x());
+            return true;
+        }
+
+        @Override
+        public boolean mouseReleased(MouseButtonEvent event) {
+            if (sliding != null) save();
+            sliding = null;
+            return true;
+        }
+
+        @Override
+        public boolean mouseScrolled(double mouseX, double mouseY, double horizontal, double vertical) {
+            scroll = Math.max(0, Math.min(maxScroll, scroll - (int) (vertical * 16)));
+            return true;
         }
 
         @Override
