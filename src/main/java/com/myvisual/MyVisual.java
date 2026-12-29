@@ -21,6 +21,7 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -81,11 +82,15 @@ public class MyVisual implements ClientModInitializer {
 
     static final Module MARKER = new Module("marker", "Маркер цели", 0, true, color(0),
             new Setting("size", "Размер", 1, "Малый", "Средний", "Большой"),
-            new Setting("speed", "Вращение", 1, "Нет", "Медленно", "Быстро"));
+            new Setting("speed", "Вращение", 1, "Нет", "Медленно", "Быстро"),
+            new Setting("shape", "Форма", 0, "Уголки", "Квадрат", "Ромб", "Череп"),
+            new Setting("info", "Ник и здоровье", 0, "Да", "Нет"),
+            new Setting("dist", "Расстояние", 0, "Да", "Нет"),
+            new Setting("pulse", "Пульс при ударе", 0, "Да", "Нет"));
     static final Module SOUND = new Module("sound", "Звук удара", 0, true,
             new Setting("tone", "Тон", 1, "Низкий", "Средний", "Высокий"));
     static final Module WEATHER = new Module("weather", "Своя погода", 0, false,
-            new Setting("type", "Погода", 0, "Ясно", "Дождь", "Гроза"));
+            new Setting("type", "Погода", 0, "Ясно", "Дождь", "Гроза", "Снег", "Листья"));
     static final Module CROSS = new Module("cross", "Прицел", 1, true, color(1),
             new Setting("length", "Длина", 1, "Короткий", "Средний", "Длинный"),
             new Setting("width", "Толщина", 0, "1", "2", "3"));
@@ -97,7 +102,14 @@ public class MyVisual implements ClientModInitializer {
     static final Module TOTEMS = new Module("totems", "Тотемы", 2, true, color(3));
     static final Module DEATH = new Module("death", "Место смерти", 2, true, color(2));
     static final Module SAFE = new Module("safe", "PvP-сейв", 2, true,
-            new Setting("delay", "Задержка", 1, "2 сек", "3 сек", "5 сек"));
+            new Setting("time", "Таймер боя", 1, "15 сек", "30 сек", "60 сек"));
+    static final Module COMBO = new Module("combo", "Комбо-счётчик", 2, true, color(3));
+    static final Module WARN = new Module("warn", "Предупреждения", 2, true,
+            new Setting("hp", "Мало здоровья", 1, "4 сердца", "3 сердца", "2 сердца"));
+    static final Module INV = new Module("inv", "Инвентарь", 1, false);
+
+    static int combo, lastHurt;
+    static long lastHit, nextThunder, flashUntil;
 
     static String deathText = "";
     static long lastCombat;
@@ -125,7 +137,12 @@ public class MyVisual implements ClientModInitializer {
                 weatherApplied = false;
                 return;
             }
-            if (mc.player.hurtTime > 0) lastCombat = System.currentTimeMillis();
+            if (mc.player.hurtTime > lastHurt) {
+                lastCombat = System.currentTimeMillis();
+                combo = 0;
+            }
+            lastHurt = mc.player.hurtTime;
+            if (WEATHER.on && !mc.isPaused()) weatherEffects(mc);
             if (mc.player.isDeadOrDying()) {
                 deathText = "Смерть: " + mc.player.blockPosition().toShortString();
             }
@@ -136,7 +153,7 @@ public class MyVisual implements ClientModInitializer {
                     weatherApplied = true;
                 }
                 int type = WEATHER.settings[0].value;
-                mc.level.setRainLevel(type > 0 ? 1 : 0);
+                mc.level.setRainLevel(type == 1 || type == 2 ? 1 : 0);
                 mc.level.setThunderLevel(type == 2 ? 1 : 0);
             } else if (weatherApplied) {
                 mc.level.setRainLevel(oldRain);
@@ -148,6 +165,10 @@ public class MyVisual implements ClientModInitializer {
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
             if (world.isClientSide() && entity instanceof Player) {
                 lastCombat = System.currentTimeMillis();
+                if (((Player) entity).hurtTime == 0) {
+                    combo++;
+                    lastHit = System.currentTimeMillis();
+                }
                 if (SOUND.on) {
                     player.playSound(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.6f,
                             0.8f + SOUND.settings[0].value * 0.5f);
@@ -185,7 +206,8 @@ public class MyVisual implements ClientModInitializer {
 
     // Перетаскивание элементов, пока открыт чат
     private static void drag(GuiGraphics g, int mouseX, int mouseY) {
-        boolean down = Minecraft.getInstance().mouseHandler.isLeftPressed();
+        boolean down = GLFW.glfwGetMouseButton(Minecraft.getInstance().getWindow().handle(),
+                GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
         for (Module m : MODULES) {
             if (!m.on || m.w == 0) continue;
             g.fill(m.x, m.y, m.x + m.w, m.y + 1, 0xAA55FF66);
@@ -206,11 +228,14 @@ public class MyVisual implements ClientModInitializer {
         }
     }
 
-    // В бою кнопка выхода включается не сразу
+    static long combatLeft() {
+        int[] times = {15000, 30000, 60000};
+        return lastCombat + times[SAFE.settings[0].value] - System.currentTimeMillis();
+    }
+
+    // Пока идёт таймер боя, выйти через меню нельзя
     private static void protectExit(Screen screen) {
-        if (!SAFE.on || System.currentTimeMillis() - lastCombat > 15000) return;
-        int[] delays = {2000, 3000, 5000};
-        long until = System.currentTimeMillis() + delays[SAFE.settings[0].value];
+        if (!SAFE.on || combatLeft() <= 0) return;
         List<AbstractWidget> locked = new ArrayList<>();
         for (AbstractWidget widget : Screens.getButtons(screen)) {
             String text = widget.getMessage().getString();
@@ -220,9 +245,16 @@ public class MyVisual implements ClientModInitializer {
                 locked.add(widget);
             }
         }
-        ScreenEvents.afterTick(screen).register(s -> {
-            if (System.currentTimeMillis() >= until) {
-                locked.forEach(widget -> widget.active = true);
+        List<Component> names = new ArrayList<>();
+        for (AbstractWidget widget : locked) names.add(widget.getMessage());
+        // Проверяем каждый кадр, чтобы игра не включила кнопку обратно
+        ScreenEvents.beforeRender(screen).register((sc, g, mouseX, mouseY, delta) -> {
+            long left = combatLeft();
+            for (int i = 0; i < locked.size(); i++) {
+                AbstractWidget widget = locked.get(i);
+                widget.active = left <= 0;
+                widget.setMessage(left <= 0 ? names.get(i)
+                        : Component.literal("PvP-сейв: " + (left / 1000 + 1)));
             }
         });
     }
@@ -250,15 +282,36 @@ public class MyVisual implements ClientModInitializer {
         float angle = speed == 0 ? 0 : (System.currentTimeMillis() % (4000 / speed))
                 / (float) (4000 / speed) * (float) (Math.PI * 2);
 
+        int shape = MARKER.settings[3].value;
+        if (MARKER.settings[6].value == 0) size += target.hurtTime / 2;
+
         g.pose().pushMatrix();
         g.pose().translate(x, y);
-        g.pose().rotate(angle);
-        for (int turn = 0; turn < 4; turn++) {
-            g.fill(-size, -size, -size + 7, -size + 2, color);
-            g.fill(-size, -size, -size + 2, -size + 7, color);
-            g.pose().rotate((float) (Math.PI / 2));
+        if (shape == 3) {
+            g.pose().scale(size / 5f, size / 5f);
+            g.drawCenteredString(mc.font, "☠", 0, -4, color);
+        } else {
+            g.pose().rotate(shape == 2 ? angle + (float) (Math.PI / 4) : angle);
+            int arm = shape == 0 ? 7 : size;
+            for (int turn = 0; turn < 4; turn++) {
+                g.fill(-size, -size, -size + arm, -size + 2, color);
+                g.fill(-size, -size, -size + 2, -size + arm, color);
+                g.pose().rotate((float) (Math.PI / 2));
+            }
         }
         g.pose().popMatrix();
+
+        int textY = (int) y + size + 8;
+        if (MARKER.settings[4].value == 0) {
+            String line = target.getName().getString() + "  ❤ "
+                    + (int) Math.ceil(target.getHealth());
+            g.drawCenteredString(mc.font, line, (int) x, textY, 0xFFFFFFFF);
+            textY += 10;
+        }
+        if (MARKER.settings[5].value == 0) {
+            String line = String.format("%.1f бл.", mc.player.distanceTo(target));
+            g.drawCenteredString(mc.font, line, (int) x, textY, color);
+        }
     }
 
     private static void drawCrosshair(GuiGraphics g) {
@@ -299,6 +352,74 @@ public class MyVisual implements ClientModInitializer {
             if (!lines.isEmpty()) text(g, EFFECTS, 5, 135, lines);
         }
         if (ARMOR.on) drawArmor(g);
+        if (INV.on) drawInventory(g);
+        drawCombat(g);
+    }
+
+    private static void weatherEffects(Minecraft mc) {
+        int type = WEATHER.settings[0].value;
+        if (type >= 3) {
+            var random = mc.level.getRandom();
+            for (int i = 0; i < (type == 3 ? 12 : 3); i++) {
+                mc.level.addParticle(type == 3 ? ParticleTypes.SNOWFLAKE : ParticleTypes.CHERRY_LEAVES,
+                        mc.player.getX() + random.nextDouble() * 20 - 10,
+                        mc.player.getY() + 3 + random.nextDouble() * 5,
+                        mc.player.getZ() + random.nextDouble() * 20 - 10,
+                        0, -0.05, 0);
+            }
+        }
+        long now = System.currentTimeMillis();
+        if (type == 2 && now > nextThunder) {
+            nextThunder = now + 4000 + (long) (Math.random() * 8000);
+            flashUntil = now + 150;
+            mc.player.playSound(SoundEvents.LIGHTNING_BOLT_THUNDER, 1.0f,
+                    0.8f + (float) Math.random() * 0.3f);
+        }
+    }
+
+    private static void drawCombat(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        int cx = g.guiWidth() / 2, cy = g.guiHeight() / 2;
+        long now = System.currentTimeMillis();
+        if (WEATHER.on && now < flashUntil) g.fill(0, 0, g.guiWidth(), g.guiHeight(), 0x40FFFFFF);
+        if (COMBO.on && combo > 0 && now - lastHit < 3000) {
+            g.drawCenteredString(mc.font, "x" + combo, cx, cy + 16,
+                    COLORS[COMBO.settings[0].value]);
+        } else if (now - lastHit >= 3000) {
+            combo = 0;
+        }
+        if (SAFE.on && combatLeft() > 0) {
+            g.drawCenteredString(mc.font, "PvP: " + (combatLeft() / 1000 + 1) + " с",
+                    cx, 6, 0xFFFF5555);
+        }
+        if (!WARN.on) return;
+        int y = cy + 30;
+        int[] limits = {8, 6, 4};
+        if (mc.player.getHealth() <= limits[WARN.settings[0].value]) {
+            g.drawCenteredString(mc.font, "⚠ МАЛО ЗДОРОВЬЯ", cx, y, 0xFFFF3333);
+            y += 11;
+        }
+        for (EquipmentSlot slot : new EquipmentSlot[] {EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+                EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
+            ItemStack item = mc.player.getItemBySlot(slot);
+            if (item.isDamageableItem()
+                    && item.getMaxDamage() - item.getDamageValue() < item.getMaxDamage() / 10) {
+                g.drawCenteredString(mc.font, "⚠ БРОНЯ СКОРО СЛОМАЕТСЯ", cx, y, 0xFFFFDD33);
+                break;
+            }
+        }
+    }
+
+    private static void drawInventory(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        place(INV, g.guiWidth() - 170, 5, 164, 56);
+        g.fill(INV.x, INV.y, INV.x + INV.w, INV.y + INV.h, 0x80000000);
+        for (int i = 0; i < 27; i++) {
+            ItemStack item = mc.player.getInventory().getItem(i + 9);
+            int x = INV.x + 2 + (i % 9) * 18, y = INV.y + 2 + (i / 9) * 18;
+            g.renderItem(item, x, y);
+            g.renderItemDecorations(mc.font, item, x, y);
+        }
     }
 
     private static void place(Module m, int defX, int defY, int w, int h) {
@@ -411,7 +532,7 @@ public class MyVisual implements ClientModInitializer {
         public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
             super.render(g, mouseX, mouseY, delta);
             int left = width / 2 - 120, top = height / 2 - 100;
-            g.fill(left, top, left + 240, top + 200, 0xE0102015);
+            g.fill(left, top, left + 240, top + 215, 0xE0102015);
             g.fill(left, top, left + 240, top + 2, 0xFF55FF66);
             g.drawCenteredString(font, "LeafClient", width / 2, top + 7, 0xFF55FF66);
 
@@ -437,7 +558,7 @@ public class MyVisual implements ClientModInitializer {
                 }
             }
             g.drawCenteredString(font, "ЛКМ: вкл/выкл   ПКМ: настройки",
-                    width / 2, top + 188, 0xFF9E9E9E);
+                    width / 2, top + 204, 0xFF9E9E9E);
         }
 
         @Override
