@@ -21,7 +21,8 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvents;
-import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -108,6 +109,16 @@ public class MyVisual implements ClientModInitializer {
             new Setting("hp", "Мало здоровья", 1, "4 сердца", "3 сердца", "2 сердца"));
     static final Module INV = new Module("inv", "Инвентарь", 1, false);
 
+    static final Module BRIGHT = new Module("bright", "Fullbright", 0, false);
+    static final Module KILL = new Module("kill", "Анимация убийства", 0, true,
+            new Setting("type", "Вид", 0, "Самолёт", "Распад", "Взрыв"));
+    static final Module JUMP = new Module("jump", "Круги от прыжка", 0, true, color(3));
+    static final Module PEARL = new Module("pearl", "Бинд перки", 2, false);
+
+    static Player victim;
+    static long victimHit, killStart, jumpStart;
+    static Vec3 killPos, jumpPos;
+    static boolean wasOnGround = true, gaveVision;
     static int combo, lastHurt;
     static long lastHit, nextThunder, flashUntil;
 
@@ -129,7 +140,13 @@ public class MyVisual implements ClientModInitializer {
                 "key.myvisual.menu", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_RIGHT_SHIFT, category));
 
+        KeyMapping pearlKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "key.myvisual.pearl", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_R, category));
+
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            boolean pearlPressed = false;
+            while (pearlKey.consumeClick()) pearlPressed = true;
             while (openMenu.consumeClick()) {
                 if (mc.screen == null) mc.setScreen(new Menu());
             }
@@ -142,7 +159,9 @@ public class MyVisual implements ClientModInitializer {
                 combo = 0;
             }
             lastHurt = mc.player.hurtTime;
-            if (WEATHER.on && !mc.isPaused()) weatherEffects(mc);
+            if (WEATHER.on && !mc.isPaused()) thunder(mc);
+            if (pearlPressed && PEARL.on && mc.screen == null) throwPearl(mc);
+            extras(mc);
             if (mc.player.isDeadOrDying()) {
                 deathText = "Смерть: " + mc.player.blockPosition().toShortString();
             }
@@ -165,6 +184,8 @@ public class MyVisual implements ClientModInitializer {
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
             if (world.isClientSide() && entity instanceof Player) {
                 lastCombat = System.currentTimeMillis();
+                victim = (Player) entity;
+                victimHit = lastCombat;
                 if (((Player) entity).hurtTime == 0) {
                     combo++;
                     lastHit = System.currentTimeMillis();
@@ -186,6 +207,7 @@ public class MyVisual implements ClientModInitializer {
         });
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("myvisual", "hud"),
                 (g, delta) -> {
+                    drawWorldEffects(g, delta.getGameTimeDeltaPartialTick(true));
                     drawHud(g);
                     drawMarker(g, delta.getGameTimeDeltaPartialTick(true));
                 });
@@ -340,41 +362,152 @@ public class MyVisual implements ClientModInitializer {
         }
         if (DEATH.on && !deathText.isEmpty()) text(g, DEATH, 5, 44, List.of(deathText));
         if (KEYS.on) drawKeys(g);
-        if (EFFECTS.on) {
-            List<String> lines = new ArrayList<>();
-            for (MobEffectInstance e : mc.player.getActiveEffects()) {
-                int sec = e.getDuration() / 20;
-                String time = e.isInfiniteDuration() ? "∞"
-                        : String.format("%d:%02d", sec / 60, sec % 60);
-                String level = e.getAmplifier() > 0 ? " " + (e.getAmplifier() + 1) : "";
-                lines.add(e.getEffect().value().getDisplayName().getString() + level + " " + time);
-            }
-            if (!lines.isEmpty()) text(g, EFFECTS, 5, 135, lines);
-        }
+        if (EFFECTS.on) drawEffects(g);
         if (ARMOR.on) drawArmor(g);
         if (INV.on) drawInventory(g);
         drawCombat(g);
     }
 
-    private static void weatherEffects(Minecraft mc) {
-        int type = WEATHER.settings[0].value;
-        if (type >= 3) {
-            var random = mc.level.getRandom();
-            for (int i = 0; i < (type == 3 ? 12 : 3); i++) {
-                mc.level.addParticle(type == 3 ? ParticleTypes.SNOWFLAKE : ParticleTypes.CHERRY_LEAVES,
-                        mc.player.getX() + random.nextDouble() * 20 - 10,
-                        mc.player.getY() + 3 + random.nextDouble() * 5,
-                        mc.player.getZ() + random.nextDouble() * 20 - 10,
-                        0, -0.05, 0);
-            }
-        }
+    private static void thunder(Minecraft mc) {
         long now = System.currentTimeMillis();
-        if (type == 2 && now > nextThunder) {
+        if (WEATHER.settings[0].value == 2 && now > nextThunder) {
             nextThunder = now + 4000 + (long) (Math.random() * 8000);
             flashUntil = now + 150;
             mc.player.playSound(SoundEvents.LIGHTNING_BOLT_THUNDER, 1.0f,
                     0.8f + (float) Math.random() * 0.3f);
         }
+    }
+
+    private static void throwPearl(Minecraft mc) {
+        var inventory = mc.player.getInventory();
+        for (int slot = 0; slot < 9; slot++) {
+            if (!inventory.getItem(slot).is(Items.ENDER_PEARL)) continue;
+            int old = inventory.getSelectedSlot();
+            inventory.setSelectedSlot(slot);
+            mc.gameMode.useItem(mc.player, InteractionHand.MAIN_HAND);
+            inventory.setSelectedSlot(old);
+            return;
+        }
+    }
+
+    private static void extras(Minecraft mc) {
+        long now = System.currentTimeMillis();
+        if (victim != null && victim.isDeadOrDying() && now - victimHit < 5000) {
+            if (KILL.on) {
+                killPos = victim.position().add(0, 1, 0);
+                killStart = now;
+                if (KILL.settings[0].value == 2) {
+                    mc.player.playSound(SoundEvents.GENERIC_EXPLODE.value(), 0.7f, 1.0f);
+                }
+            }
+            victim = null;
+        }
+        boolean ground = mc.player.onGround();
+        if (wasOnGround && !ground && mc.player.getDeltaMovement().y > 0) {
+            jumpPos = new Vec3(mc.player.xo, mc.player.yo + 0.05, mc.player.zo);
+            jumpStart = now;
+        }
+        wasOnGround = ground;
+
+        // Fullbright: ночное зрение только на твоём экране
+        if (BRIGHT.on && !mc.player.hasEffect(MobEffects.NIGHT_VISION)) {
+            mc.player.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, -1, 0,
+                    false, false, false));
+            gaveVision = true;
+        } else if (!BRIGHT.on && gaveVision) {
+            mc.player.removeEffect(MobEffects.NIGHT_VISION);
+            gaveVision = false;
+        }
+    }
+
+    private static float[] project(GuiGraphics g, Vec3 point, float partial) {
+        Minecraft mc = Minecraft.getInstance();
+        Vec3 to = point.subtract(mc.player.getEyePosition(partial));
+        Vec3 look = mc.player.getViewVector(partial);
+        Vec3 up = mc.player.getUpVector(partial);
+        double depth = to.dot(look);
+        if (depth < 0.2) return null;
+        double scale = (g.guiHeight() / 2.0)
+                / Math.tan(Math.toRadians(mc.options.fov().get()) / 2.0);
+        return new float[] {
+                (float) (g.guiWidth() / 2.0 + to.dot(look.cross(up)) / depth * scale),
+                (float) (g.guiHeight() / 2.0 - to.dot(up) / depth * scale)};
+    }
+
+    private static void box(GuiGraphics g, float x, float y, int size, int color) {
+        g.fill((int) x - size, (int) y - size, (int) x + size, (int) y + size, color);
+    }
+
+    private static void drawWorldEffects(GuiGraphics g, float partial) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null) return;
+        long now = System.currentTimeMillis();
+
+        int type = WEATHER.settings[0].value;
+        if (WEATHER.on && type >= 3 && mc.level.canSeeSky(mc.player.blockPosition().above())) {
+            int w = g.guiWidth(), h = g.guiHeight();
+            for (int i = 0; i < (type == 3 ? 90 : 35); i++) {
+                double speed = 0.025 + (i % 7) * 0.006;
+                float y = (float) ((now * speed + i * 53) % (h + 10)) - 5;
+                float x = (float) ((i * 97 + Math.sin(now / 700.0 + i) * 14 + w) % w);
+                if (type == 3) {
+                    box(g, x, y, 1, 0xCCFFFFFF);
+                } else {
+                    int color = i % 3 == 0 ? 0xDDFF8C1A : i % 3 == 1 ? 0xDDE5531A : 0xDDFFC23D;
+                    g.fill((int) x, (int) y, (int) x + 5, (int) y + 3, color);
+                    g.fill((int) x + 1, (int) y + 3, (int) x + 4, (int) y + 4, color);
+                }
+            }
+        }
+        if (!mc.options.getCameraType().isFirstPerson()) return;
+
+        if (JUMP.on && jumpPos != null && now - jumpStart < 700) {
+            double radius = 0.3 + (now - jumpStart) / 500.0;
+            for (int i = 0; i < 40; i++) {
+                double a = i / 40.0 * Math.PI * 2;
+                float[] p = project(g,
+                        jumpPos.add(Math.cos(a) * radius, 0, Math.sin(a) * radius), partial);
+                if (p != null) box(g, p[0], p[1], 1, COLORS[JUMP.settings[0].value]);
+            }
+        }
+
+        if (killPos == null || now - killStart > 1500) return;
+        float[] p = project(g, killPos, partial);
+        if (p == null) return;
+        float t = (now - killStart) / 1500f;
+        int kind = KILL.settings[0].value;
+        float boom = t;
+        if (kind == 0) {
+            if (t < 0.5f) {
+                float x = p[0] - (0.5f - t) * g.guiWidth() * 1.6f;
+                float y = p[1] - (0.5f - t) * 120;
+                g.fill((int) x - 16, (int) y - 2, (int) x + 14, (int) y + 3, 0xFFEEEEEE);
+                g.fill((int) x - 4, (int) y - 14, (int) x + 3, (int) y + 15, 0xFFBBBBBB);
+                g.fill((int) x - 16, (int) y - 7, (int) x - 12, (int) y + 8, 0xFFFF8C1A);
+                for (int i = 1; i < 6; i++) box(g, x - 18 - i * 7, y, 2, 0x99FF8C1A);
+                return;
+            }
+            boom = (t - 0.5f) * 2;
+        }
+        if (kind == 1) {
+            for (int i = 0; i < 24; i++) {
+                double a = i * 2.4;
+                float dist = t * (30 + (i % 5) * 14);
+                float x = p[0] + (float) Math.cos(a) * dist;
+                float y = p[1] + (float) Math.sin(a) * dist + t * t * 60;
+                box(g, x, y, 2 + i % 3,
+                        i % 3 == 0 ? 0xFFC68E6B : i % 3 == 1 ? 0xFF2FA8A8 : 0xFF3B3F9E);
+            }
+            return;
+        }
+        for (int i = 0; i < 32; i++) {
+            double a = i * Math.PI / 16;
+            float dist = boom * (40 + (i % 4) * 15);
+            box(g, p[0] + (float) Math.cos(a) * dist, p[1] + (float) Math.sin(a) * dist,
+                    Math.max(1, (int) (5 * (1 - boom))),
+                    i % 2 == 0 ? 0xFFFF8C1A : 0xFFFFDD33);
+        }
+        if (boom < 0.2f) box(g, p[0], p[1], 8 + (int) (boom * 80), 0xAAFFFFFF);
     }
 
     private static void drawCombat(GuiGraphics g) {
@@ -419,6 +552,33 @@ public class MyVisual implements ClientModInitializer {
             int x = INV.x + 2 + (i % 9) * 18, y = INV.y + 2 + (i / 9) * 18;
             g.renderItem(item, x, y);
             g.renderItemDecorations(mc.font, item, x, y);
+        }
+    }
+
+    private static void drawEffects(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        List<MobEffectInstance> list = new ArrayList<>();
+        for (MobEffectInstance e : mc.player.getActiveEffects()) {
+            if (gaveVision && e.getEffect().equals(MobEffects.NIGHT_VISION)) continue;
+            list.add(e);
+        }
+        if (list.isEmpty()) return;
+        place(EFFECTS, 5, 135, 124, list.size() * 23);
+        int y = EFFECTS.y;
+        for (MobEffectInstance e : list) {
+            int sec = e.getDuration() / 20;
+            String time = e.isInfiniteDuration() ? "∞"
+                    : String.format("%d:%02d", sec / 60, sec % 60);
+            String level = e.getAmplifier() > 0 ? " " + (e.getAmplifier() + 1) : "";
+            int color = 0xFF000000 | e.getEffect().value().getColor();
+            g.fill(EFFECTS.x, y, EFFECTS.x + 124, y + 21, 0xC0151210);
+            g.fill(EFFECTS.x, y, EFFECTS.x + 3, y + 21, color);
+            g.drawString(mc.font, e.getEffect().value().getDisplayName().getString() + level,
+                    EFFECTS.x + 7, y + 2, 0xFFFFFFFF);
+            boolean ending = !e.isInfiniteDuration() && sec < 10;
+            g.drawString(mc.font, time, EFFECTS.x + 7, y + 11,
+                    ending ? 0xFFFF5555 : COLORS[EFFECTS.settings[0].value]);
+            y += 23;
         }
     }
 
@@ -528,71 +688,109 @@ public class MyVisual implements ClientModInitializer {
             super(Component.literal("LeafClient"));
         }
 
+        private int left() {
+            return width / 2 - 182;
+        }
+
+        private int top() {
+            return height / 2 - 95;
+        }
+
+        private List<Module> shown() {
+            List<Module> list = new ArrayList<>();
+            for (Module m : MODULES) if (m.tab == tab) list.add(m);
+            return list;
+        }
+
+        private static void card(GuiGraphics g, int x, int y, int w, int h, int color) {
+            g.fill(x + 2, y, x + w - 2, y + h, color);
+            g.fill(x, y + 2, x + 2, y + h - 2, color);
+            g.fill(x + w - 2, y + 2, x + w, y + h - 2, color);
+        }
+
         @Override
         public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
             super.render(g, mouseX, mouseY, delta);
-            int left = width / 2 - 120, top = height / 2 - 100;
-            g.fill(left, top, left + 240, top + 215, 0xE0102015);
-            g.fill(left, top, left + 240, top + 2, 0xFF55FF66);
-            g.drawCenteredString(font, "LeafClient", width / 2, top + 7, 0xFF55FF66);
-
+            int left = left(), top = top();
+            card(g, left, top, 232, 190, 0xF0161311);
+            g.drawString(font, "🍂 LeafClient", left + 10, top + 8, 0xFFFF8C1A);
             for (int i = 0; i < TABS.length; i++) {
-                int x = left + i * 60;
-                g.fill(x + 1, top + 20, x + 59, top + 34, i == tab ? 0xFF2E7D32 : 0xFF1B3322);
-                g.drawCenteredString(font, TABS[i], x + 30, top + 23, 0xFFFFFFFF);
+                int x = left + 8 + i * 55;
+                card(g, x, top + 22, 51, 16, i == tab ? 0xFFFF8C1A : 0xFF2A2421);
+                g.drawCenteredString(font, TABS[i], x + 25, top + 26, 0xFFFFFFFF);
             }
-
-            int y = top + 40;
-            for (Module m : MODULES) {
-                if (m.tab != tab) continue;
-                g.fill(left + 6, y, left + 234, y + 16, m.on ? 0xFF2E7D32 : 0xFF26302A);
-                g.drawString(font, m.name, left + 11, y + 4, 0xFFFFFFFF);
-                g.drawString(font, m.on ? "ВКЛ" : "ВЫКЛ", left + 204, y + 4, 0xFFFFFFFF);
-                y += 18;
-                if (m != opened) continue;
-                for (Setting s : m.settings) {
-                    g.fill(left + 16, y, left + 234, y + 13, 0xFF17251B);
-                    g.drawString(font, s.name + ": " + s.options[s.value],
-                            left + 21, y + 3, 0xFFB9F6CA);
-                    y += 14;
+            List<Module> list = shown();
+            for (int i = 0; i < list.size(); i++) {
+                Module m = list.get(i);
+                int x = left + 8 + (i % 2) * 110, y = top + 46 + (i / 2) * 34;
+                card(g, x, y, 106, 30, m == opened ? 0xFF3D322A : 0xFF231E1B);
+                g.drawString(font, font.plainSubstrByWidth(m.name, 98), x + 5, y + 4, 0xFFFFFFFF);
+                card(g, x + 78, y + 17, 22, 9, m.on ? 0xFFFF8C1A : 0xFF55504C);
+                int knob = m.on ? x + 91 : x + 80;
+                g.fill(knob, y + 18, knob + 7, y + 25, 0xFFFFFFFF);
+            }
+            if (opened != null) {
+                int x = left + 236, y = top + 6;
+                card(g, x, top, 128, 12 + Math.max(1, opened.settings.length) * 25, 0xF0161311);
+                if (opened.settings.length == 0) {
+                    g.drawString(font, "Нет настроек", x + 8, y + 4, 0xFF9E9E9E);
+                }
+                for (Setting s : opened.settings) {
+                    g.drawString(font, s.name, x + 8, y, 0xFFBBBBBB);
+                    g.drawString(font, s.options[s.value], x + 8, y + 10, 0xFFFF8C1A);
+                    int knob = x + 8 + 108 * s.value / (s.options.length - 1);
+                    g.fill(x + 8, y + 20, x + 120, y + 22, 0xFF55504C);
+                    g.fill(x + 8, y + 20, knob, y + 22, 0xFFFF8C1A);
+                    g.fill(knob - 2, y + 18, knob + 3, y + 24, 0xFFFFFFFF);
+                    y += 25;
                 }
             }
+            if (opened == PEARL) {
+                g.drawCenteredString(font, "Может быть запрещено на сервере.",
+                        left + 116, top + 154, 0xFFFF5555);
+                g.drawCenteredString(font, "Если не боишься за акк, юзай.",
+                        left + 116, top + 164, 0xFFFF5555);
+            }
             g.drawCenteredString(font, "ЛКМ: вкл/выкл   ПКМ: настройки",
-                    width / 2, top + 204, 0xFF9E9E9E);
+                    left + 116, top + 178, 0xFF777777);
         }
 
         @Override
         public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
             double mx = event.x(), my = event.y();
-            int left = width / 2 - 120, top = height / 2 - 100;
-            if (mx < left || mx >= left + 240) return false;
-
-            if (my >= top + 20 && my < top + 34) {
-                tab = Math.min(TABS.length - 1, (int) ((mx - left) / 60));
-                opened = null;
-                return true;
-            }
-            int y = top + 40;
-            for (Module m : MODULES) {
-                if (m.tab != tab) continue;
-                if (my >= y && my < y + 16) {
-                    if (event.button() == 1) {
-                        opened = opened == m ? null : m;
-                    } else {
-                        m.on = !m.on;
-                        save();
-                    }
+            int left = left(), top = top();
+            for (int i = 0; i < TABS.length; i++) {
+                int x = left + 8 + i * 55;
+                if (mx >= x && mx < x + 51 && my >= top + 22 && my < top + 38) {
+                    tab = i;
+                    opened = null;
                     return true;
                 }
-                y += 18;
-                if (m != opened) continue;
-                for (Setting s : m.settings) {
-                    if (my >= y && my < y + 13) {
-                        s.value = (s.value + 1) % s.options.length;
+            }
+            List<Module> list = shown();
+            for (int i = 0; i < list.size(); i++) {
+                Module m = list.get(i);
+                int x = left + 8 + (i % 2) * 110, y = top + 46 + (i / 2) * 34;
+                if (mx < x || mx >= x + 106 || my < y || my >= y + 30) continue;
+                if (event.button() == 1) {
+                    opened = opened == m ? null : m;
+                } else {
+                    m.on = !m.on;
+                    if (m == PEARL) opened = m;
+                    save();
+                }
+                return true;
+            }
+            if (opened != null) {
+                int x = left + 236, y = top + 6;
+                for (Setting s : opened.settings) {
+                    if (mx >= x && mx < x + 128 && my >= y && my < y + 25) {
+                        double part = Math.max(0, Math.min(1, (mx - x - 8) / 112.0));
+                        s.value = (int) Math.round(part * (s.options.length - 1));
                         save();
                         return true;
                     }
-                    y += 14;
+                    y += 25;
                 }
             }
             return false;
