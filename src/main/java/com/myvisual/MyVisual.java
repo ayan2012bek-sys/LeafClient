@@ -1,164 +1,368 @@
 package com.myvisual;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.world.effect.MobEffectInstance;
-import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Properties;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.EntityHitResult;
-import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Properties;
+
 public class MyVisual implements ClientModInitializer {
-    static boolean skull = true, crosshair = true, keys = true, hitSound = true;
-    static boolean armor = true, effects = true, totems = true, deathMark = true;
-    static String death = "";
+    static final String[] TABS = {"Визуал", "HUD", "PvP", "FPS"};
+    static final String[] COLOR_NAMES = {"Зелёный", "Голубой", "Красный", "Жёлтый", "Розовый", "Белый"};
+    static final int[] COLORS = {0xFF55FF66, 0xFF33FFFF, 0xFFFF3333, 0xFFFFDD33, 0xFFFF66CC, 0xFFFFFFFF};
+    static final List<Module> MODULES = new ArrayList<>();
+
+    static class Setting {
+        final String id, name;
+        final String[] options;
+        int value;
+
+        Setting(String id, String name, int def, String... options) {
+            this.id = id;
+            this.name = name;
+            this.value = def;
+            this.options = options;
+        }
+    }
+
+    static class Module {
+        final String id, name;
+        final int tab;
+        final Setting[] settings;
+        boolean on;
+        // x, y = -1: место по умолчанию; w = 0: сейчас не нарисован
+        int x = -1, y = -1, w, h;
+
+        Module(String id, String name, int tab, boolean on, Setting... settings) {
+            this.id = id;
+            this.name = name;
+            this.tab = tab;
+            this.on = on;
+            this.settings = settings;
+            MODULES.add(this);
+        }
+    }
+
+    static Setting color(int def) {
+        return new Setting("color", "Цвет", def, COLOR_NAMES);
+    }
+
+    static final Module MARKER = new Module("marker", "Маркер цели", 0, true, color(0),
+            new Setting("size", "Размер", 1, "Малый", "Средний", "Большой"),
+            new Setting("speed", "Вращение", 1, "Нет", "Медленно", "Быстро"));
+    static final Module SOUND = new Module("sound", "Звук удара", 0, true,
+            new Setting("tone", "Тон", 1, "Низкий", "Средний", "Высокий"));
+    static final Module WEATHER = new Module("weather", "Своя погода", 0, false,
+            new Setting("type", "Погода", 0, "Ясно", "Дождь", "Гроза"));
+    static final Module CROSS = new Module("cross", "Прицел", 1, true, color(1),
+            new Setting("length", "Длина", 1, "Короткий", "Средний", "Длинный"),
+            new Setting("width", "Толщина", 0, "1", "2", "3"));
+    static final Module KEYS = new Module("keys", "Keystrokes", 1, true, color(5));
+    static final Module FPS = new Module("fps", "FPS", 3, true, color(0));
+    static final Module COORDS = new Module("coords", "Координаты", 1, true, color(5));
+    static final Module ARMOR = new Module("armor", "Броня", 1, true);
+    static final Module EFFECTS = new Module("effects", "Эффекты", 1, true, color(5));
+    static final Module TOTEMS = new Module("totems", "Тотемы", 2, true, color(3));
+    static final Module DEATH = new Module("death", "Место смерти", 2, true, color(2));
+    static final Module SAFE = new Module("safe", "PvP-сейв", 2, true,
+            new Setting("delay", "Задержка", 1, "2 сек", "3 сек", "5 сек"));
+
+    static String deathText = "";
+    static long lastCombat;
+    static Module dragged;
+    static int dragX, dragY;
+    static boolean weatherApplied;
+    static float oldRain, oldThunder;
     private static final Path CONFIG =
             FabricLoader.getInstance().getConfigDir().resolve("myvisual.properties");
 
     @Override
     public void onInitializeClient() {
         load();
-        ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (client.player != null && client.player.isDeadOrDying()) {
-                death = "Смерть: " + client.player.blockPosition().toShortString();
-            }
-        });
-        HudElementRegistry.addLast(
-                Identifier.fromNamespaceAndPath("myvisual", "info"),
-                (graphics, delta) -> drawInfo(graphics));
         KeyMapping.Category category = KeyMapping.Category.register(
                 Identifier.fromNamespaceAndPath("myvisual", "main"));
         KeyMapping openMenu = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "key.myvisual.menu", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_RIGHT_SHIFT, category));
 
-        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (openMenu.consumeClick()) {
-                if (client.screen == null) client.setScreen(new Menu());
+                if (mc.screen == null) mc.setScreen(new Menu());
+            }
+            if (mc.player == null || mc.level == null) {
+                weatherApplied = false;
+                return;
+            }
+            if (mc.player.hurtTime > 0) lastCombat = System.currentTimeMillis();
+            if (mc.player.isDeadOrDying()) {
+                deathText = "Смерть: " + mc.player.blockPosition().toShortString();
+            }
+            if (WEATHER.on) {
+                if (!weatherApplied) {
+                    oldRain = mc.level.getRainLevel(1);
+                    oldThunder = mc.level.getThunderLevel(1);
+                    weatherApplied = true;
+                }
+                int type = WEATHER.settings[0].value;
+                mc.level.setRainLevel(type > 0 ? 1 : 0);
+                mc.level.setThunderLevel(type == 2 ? 1 : 0);
+            } else if (weatherApplied) {
+                mc.level.setRainLevel(oldRain);
+                mc.level.setThunderLevel(oldThunder);
+                weatherApplied = false;
             }
         });
 
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
-            if (hitSound && world.isClientSide() && entity instanceof Player) {
-                player.playSound(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.6f, 1.5f);
+            if (world.isClientSide() && entity instanceof Player) {
+                lastCombat = System.currentTimeMillis();
+                if (SOUND.on) {
+                    player.playSound(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.6f,
+                            0.8f + SOUND.settings[0].value * 0.5f);
+                }
             }
             return InteractionResult.PASS;
         });
 
-        HudElementRegistry.addLast(
-                Identifier.fromNamespaceAndPath("myvisual", "crosshair"),
-                (graphics, delta) -> drawCrosshair(graphics));
+        HudElementRegistry.replaceElement(VanillaHudElements.CROSSHAIR, original -> (g, delta) -> {
+            if (CROSS.on && Minecraft.getInstance().options.getCameraType().isFirstPerson()) {
+                drawCrosshair(g);
+            } else {
+                original.render(g, delta);
+            }
+        });
+        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("myvisual", "hud"),
+                (g, delta) -> {
+                    drawHud(g);
+                    drawMarker(g, delta.getGameTimeDeltaPartialTick(true));
+                });
 
-        HudElementRegistry.addLast(
-                Identifier.fromNamespaceAndPath("myvisual", "keys"),
-                (graphics, delta) -> drawKeys(graphics));
-
-        HudElementRegistry.addLast(
-                Identifier.fromNamespaceAndPath("myvisual", "skull"),
-                (graphics, delta) -> drawSkull(graphics));
+        ScreenEvents.AFTER_INIT.register((mc, screen, width, height) -> {
+            if (screen instanceof ChatScreen) {
+                dragged = null;
+                ScreenEvents.afterRender(screen).register(
+                        (s, g, mouseX, mouseY, delta) -> drag(g, mouseX, mouseY));
+                ScreenEvents.remove(screen).register(s -> {
+                    dragged = null;
+                    save();
+                });
+            }
+            if (screen instanceof PauseScreen) protectExit(screen);
+        });
     }
 
-    private static void drawSkull(GuiGraphics graphics) {
+    // Перетаскивание элементов, пока открыт чат
+    private static void drag(GuiGraphics g, int mouseX, int mouseY) {
+        boolean down = Minecraft.getInstance().mouseHandler.isLeftPressed();
+        for (Module m : MODULES) {
+            if (!m.on || m.w == 0) continue;
+            g.fill(m.x, m.y, m.x + m.w, m.y + 1, 0xAA55FF66);
+            g.fill(m.x, m.y + m.h - 1, m.x + m.w, m.y + m.h, 0xAA55FF66);
+            if (down && dragged == null && mouseX >= m.x && mouseX < m.x + m.w
+                    && mouseY >= m.y && mouseY < m.y + m.h) {
+                dragged = m;
+                dragX = mouseX - m.x;
+                dragY = mouseY - m.y;
+            }
+        }
+        if (!down) {
+            if (dragged != null) save();
+            dragged = null;
+        } else if (dragged != null) {
+            dragged.x = Math.max(0, Math.min(g.guiWidth() - dragged.w, mouseX - dragX));
+            dragged.y = Math.max(0, Math.min(g.guiHeight() - dragged.h, mouseY - dragY));
+        }
+    }
+
+    // В бою кнопка выхода включается не сразу
+    private static void protectExit(Screen screen) {
+        if (!SAFE.on || System.currentTimeMillis() - lastCombat > 15000) return;
+        int[] delays = {2000, 3000, 5000};
+        long until = System.currentTimeMillis() + delays[SAFE.settings[0].value];
+        List<AbstractWidget> locked = new ArrayList<>();
+        for (AbstractWidget widget : Screens.getButtons(screen)) {
+            String text = widget.getMessage().getString();
+            if (text.equals(Component.translatable("menu.disconnect").getString())
+                    || text.equals(Component.translatable("menu.returnToMenu").getString())) {
+                widget.active = false;
+                locked.add(widget);
+            }
+        }
+        ScreenEvents.afterTick(screen).register(s -> {
+            if (System.currentTimeMillis() >= until) {
+                locked.forEach(widget -> widget.active = true);
+            }
+        });
+    }
+
+    private static void drawMarker(GuiGraphics g, float partial) {
         Minecraft mc = Minecraft.getInstance();
-        if (!skull || !(mc.hitResult instanceof EntityHitResult hit)) return;
+        if (!MARKER.on || mc.player == null || !mc.options.getCameraType().isFirstPerson()) return;
+        if (!(mc.hitResult instanceof EntityHitResult hit)) return;
         if (!(hit.getEntity() instanceof Player target) || target.isInvisible()) return;
 
-        graphics.drawCenteredString(mc.font, "☠",
-                graphics.guiWidth() / 2, graphics.guiHeight() / 2 - 20, 0xFFFF3333);
+        Vec3 to = target.getPosition(partial).add(0, target.getBbHeight() * 0.6, 0)
+                .subtract(mc.player.getEyePosition(partial));
+        Vec3 look = mc.player.getViewVector(partial);
+        Vec3 up = mc.player.getUpVector(partial);
+        double depth = to.dot(look);
+        if (depth < 0.1) return;
+        double scale = (g.guiHeight() / 2.0)
+                / Math.tan(Math.toRadians(mc.options.fov().get()) / 2.0);
+        float x = (float) (g.guiWidth() / 2.0 + to.dot(look.cross(up)) / depth * scale);
+        float y = (float) (g.guiHeight() / 2.0 - to.dot(up) / depth * scale);
+
+        int color = target.hurtTime > 0 ? 0xFFFFFFFF : COLORS[MARKER.settings[0].value];
+        int size = 8 + MARKER.settings[1].value * 4;
+        int speed = MARKER.settings[2].value;
+        float angle = speed == 0 ? 0 : (System.currentTimeMillis() % (4000 / speed))
+                / (float) (4000 / speed) * (float) (Math.PI * 2);
+
+        g.pose().pushMatrix();
+        g.pose().translate(x, y);
+        g.pose().rotate(angle);
+        for (int turn = 0; turn < 4; turn++) {
+            g.fill(-size, -size, -size + 7, -size + 2, color);
+            g.fill(-size, -size, -size + 2, -size + 7, color);
+            g.pose().rotate((float) (Math.PI / 2));
+        }
+        g.pose().popMatrix();
     }
 
     private static void drawCrosshair(GuiGraphics g) {
-        Minecraft mc = Minecraft.getInstance();
-        if (!crosshair || !mc.options.getCameraType().isFirstPerson()) return;
-        boolean onPlayer = mc.hitResult instanceof EntityHitResult hit
-                && hit.getEntity() instanceof Player target && !target.isInvisible();
-        int color = onPlayer ? 0xFFFF3333 : 0xFF33FFFF;
-        int x = g.guiWidth() / 2, y = g.guiHeight() / 2;
-        g.fill(x - 7, y, x - 2, y + 1, color);
-        g.fill(x + 3, y, x + 8, y + 1, color);
-        g.fill(x, y - 7, x + 1, y - 2, color);
-        g.fill(x, y + 3, x + 1, y + 8, color);
+        int color = COLORS[CROSS.settings[0].value];
+        int len = 3 + CROSS.settings[1].value * 2;
+        int t = 1 + CROSS.settings[2].value;
+        int x = g.guiWidth() / 2 - t / 2, y = g.guiHeight() / 2 - t / 2;
+        g.fill(x - 2 - len, y, x - 2, y + t, color);
+        g.fill(x + t + 2, y, x + t + 2 + len, y + t, color);
+        g.fill(x, y - 2 - len, x + t, y - 2, color);
+        g.fill(x, y + t + 2, x + t, y + t + 2 + len, color);
     }
 
-    private static void drawKeys(GuiGraphics g) {
+    private static void drawHud(GuiGraphics g) {
         Minecraft mc = Minecraft.getInstance();
-        if (!keys) return;
-        key(g, "W", mc.options.keyUp, 27, 30, 20);
-        key(g, "A", mc.options.keyLeft, 5, 52, 20);
-        key(g, "S", mc.options.keyDown, 27, 52, 20);
-        key(g, "D", mc.options.keyRight, 49, 52, 20);
-        key(g, "ЛКМ", mc.options.keyAttack, 5, 74, 31);
-        key(g, "ПКМ", mc.options.keyUse, 38, 74, 31);
-        key(g, "ПРОБЕЛ", mc.options.keyJump, 5, 96, 64);
-    }
-
-    private static void key(GuiGraphics g, String name, KeyMapping key, int x, int y, int w) {
-        g.fill(x, y, x + w, y + 20, key.isDown() ? 0xCCFFFFFF : 0x80000000);
-        g.drawCenteredString(Minecraft.getInstance().font, name, x + w / 2, y + 6,
-                key.isDown() ? 0xFF000000 : 0xFFFFFFFF);
-    }
-
-    private static void drawInfo(GuiGraphics g) {
-        Minecraft mc = Minecraft.getInstance();
+        for (Module m : MODULES) m.w = 0;
         if (mc.player == null) return;
-        int y = 125;
-        if (totems) {
-            int count = mc.player.getInventory().countItem(Items.TOTEM_OF_UNDYING);
-            y = line(g, "Тотемы: " + count, y);
+
+        if (FPS.on) text(g, FPS, 5, 5, List.of("FPS: " + mc.getFps()));
+        if (COORDS.on) {
+            text(g, COORDS, 5, 18, List.of("XYZ: " + mc.player.blockPosition().toShortString()));
         }
-        if (effects) {
+        if (TOTEMS.on) {
+            text(g, TOTEMS, 5, 31, List.of("Тотемы: "
+                    + mc.player.getInventory().countItem(Items.TOTEM_OF_UNDYING)));
+        }
+        if (DEATH.on && !deathText.isEmpty()) text(g, DEATH, 5, 44, List.of(deathText));
+        if (KEYS.on) drawKeys(g);
+        if (EFFECTS.on) {
+            List<String> lines = new ArrayList<>();
             for (MobEffectInstance e : mc.player.getActiveEffects()) {
                 int sec = e.getDuration() / 20;
                 String time = e.isInfiniteDuration() ? "∞"
                         : String.format("%d:%02d", sec / 60, sec % 60);
                 String level = e.getAmplifier() > 0 ? " " + (e.getAmplifier() + 1) : "";
-                y = line(g, e.getEffect().value().getDisplayName().getString()
-                        + level + " " + time, y);
+                lines.add(e.getEffect().value().getDisplayName().getString() + level + " " + time);
             }
+            if (!lines.isEmpty()) text(g, EFFECTS, 5, 135, lines);
         }
-        if (deathMark && !death.isEmpty()) line(g, death, y);
-        if (armor) {
-            EquipmentSlot[] slots = {EquipmentSlot.HEAD, EquipmentSlot.CHEST,
-                    EquipmentSlot.LEGS, EquipmentSlot.FEET};
-            int ay = g.guiHeight() / 2 - 36;
-            for (EquipmentSlot slot : slots) {
-                ItemStack item = mc.player.getItemBySlot(slot);
-                if (!item.isEmpty()) {
-                    int x = g.guiWidth() - 55;
-                    g.renderItem(item, x, ay);
-                    if (item.isDamageableItem()) {
-                        int left = item.getMaxDamage() - item.getDamageValue();
-                        g.drawString(mc.font, String.valueOf(left), x + 20, ay + 4, 0xFFFFFFFF);
-                    }
-                }
-                ay += 18;
-            }
+        if (ARMOR.on) drawArmor(g);
+    }
+
+    private static void place(Module m, int defX, int defY, int w, int h) {
+        if (m.x < 0) m.x = defX;
+        if (m.y < 0) m.y = defY;
+        m.w = w;
+        m.h = h;
+    }
+
+    private static void text(GuiGraphics g, Module m, int defX, int defY, List<String> lines) {
+        Minecraft mc = Minecraft.getInstance();
+        int width = 0;
+        for (String line : lines) width = Math.max(width, mc.font.width(line));
+        place(m, defX, defY, width + 6, lines.size() * 10 + 2);
+        g.fill(m.x, m.y, m.x + m.w, m.y + m.h, 0x80000000);
+        int y = m.y + 2;
+        for (String line : lines) {
+            g.drawString(mc.font, line, m.x + 3, y, COLORS[m.settings[0].value]);
+            y += 10;
         }
     }
 
-    private static int line(GuiGraphics g, String text, int y) {
-        g.drawString(Minecraft.getInstance().font, text, 5, y, 0xFFFFFFFF);
-        return y + 11;
+    private static void drawKeys(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        place(KEYS, 5, 58, 64, 70);
+        key(g, "W", mc.options.keyUp, 22, 0, 20);
+        key(g, "A", mc.options.keyLeft, 0, 17, 20);
+        key(g, "S", mc.options.keyDown, 22, 17, 20);
+        key(g, "D", mc.options.keyRight, 44, 17, 20);
+        key(g, "ЛКМ", mc.options.keyAttack, 0, 34, 31);
+        key(g, "ПКМ", mc.options.keyUse, 33, 34, 31);
+        key(g, "ПРОБЕЛ", mc.options.keyJump, 0, 51, 64);
+    }
+
+    private static void key(GuiGraphics g, String name, KeyMapping key, int dx, int dy, int w) {
+        int x = KEYS.x + dx, y = KEYS.y + dy;
+        int color = COLORS[KEYS.settings[0].value];
+        g.fill(x, y, x + w, y + 15, key.isDown() ? color : 0x80000000);
+        g.drawCenteredString(Minecraft.getInstance().font, name, x + w / 2, y + 4,
+                key.isDown() ? 0xFF000000 : color);
+    }
+
+    private static void drawArmor(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        EquipmentSlot[] slots = {EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+                EquipmentSlot.LEGS, EquipmentSlot.FEET};
+        boolean any = false;
+        for (EquipmentSlot slot : slots) {
+            if (!mc.player.getItemBySlot(slot).isEmpty()) any = true;
+        }
+        if (!any) return;
+        place(ARMOR, g.guiWidth() - 52, g.guiHeight() / 2 - 36, 46, 72);
+        int y = ARMOR.y;
+        for (EquipmentSlot slot : slots) {
+            ItemStack item = mc.player.getItemBySlot(slot);
+            if (!item.isEmpty()) {
+                g.renderItem(item, ARMOR.x, y);
+                if (item.isDamageableItem()) {
+                    int left = item.getMaxDamage() - item.getDamageValue();
+                    g.drawString(mc.font, String.valueOf(left), ARMOR.x + 19, y + 4, 0xFFFFFFFF);
+                }
+            }
+            y += 18;
+        }
     }
 
     private static void load() {
@@ -166,73 +370,111 @@ public class MyVisual implements ClientModInitializer {
         Properties p = new Properties();
         try (var in = Files.newInputStream(CONFIG)) {
             p.load(in);
-        } catch (IOException e) {
-            return;
+            for (Module m : MODULES) {
+                m.on = Boolean.parseBoolean(p.getProperty(m.id, "" + m.on));
+                m.x = Integer.parseInt(p.getProperty(m.id + ".x", "-1"));
+                m.y = Integer.parseInt(p.getProperty(m.id + ".y", "-1"));
+                for (Setting s : m.settings) {
+                    int v = Integer.parseInt(p.getProperty(m.id + "." + s.id, "" + s.value));
+                    if (v >= 0 && v < s.options.length) s.value = v;
+                }
+            }
+        } catch (IOException | NumberFormatException e) {
+            System.err.println("LeafClient: настройки не прочитаны: " + e);
         }
-        skull = read(p, "skull");
-        crosshair = read(p, "crosshair");
-        keys = read(p, "keys");
-        hitSound = read(p, "hitSound");
-        armor = read(p, "armor");
-        effects = read(p, "effects");
-        totems = read(p, "totems");
-        deathMark = read(p, "deathMark");
-    }
-
-    private static boolean read(Properties p, String name) {
-        return Boolean.parseBoolean(p.getProperty(name, "true"));
     }
 
     private static void save() {
         Properties p = new Properties();
-        p.setProperty("skull", "" + skull);
-        p.setProperty("crosshair", "" + crosshair);
-        p.setProperty("keys", "" + keys);
-        p.setProperty("hitSound", "" + hitSound);
-        p.setProperty("armor", "" + armor);
-        p.setProperty("effects", "" + effects);
-        p.setProperty("totems", "" + totems);
-        p.setProperty("deathMark", "" + deathMark);
+        for (Module m : MODULES) {
+            p.setProperty(m.id, "" + m.on);
+            p.setProperty(m.id + ".x", "" + m.x);
+            p.setProperty(m.id + ".y", "" + m.y);
+            for (Setting s : m.settings) p.setProperty(m.id + "." + s.id, "" + s.value);
+        }
         try (var out = Files.newOutputStream(CONFIG)) {
-            p.store(out, "My Visual");
+            p.store(out, "LeafClient");
         } catch (IOException e) {
-            System.err.println("MyVisual: настройки не сохранены: " + e);
+            System.err.println("LeafClient: настройки не сохранены: " + e);
         }
     }
 
     static class Menu extends Screen {
+        private int tab;
+        private Module opened;
+
         Menu() {
-            super(Component.literal("My Visual"));
+            super(Component.literal("LeafClient"));
         }
 
         @Override
-        protected void init() {
-            toggle(0, "Череп", () -> skull, () -> skull = !skull);
-            toggle(1, "Прицел", () -> crosshair, () -> crosshair = !crosshair);
-            toggle(2, "Keystrokes", () -> keys, () -> keys = !keys);
-            toggle(3, "Звук удара", () -> hitSound, () -> hitSound = !hitSound);
-            toggle(4, "Броня", () -> armor, () -> armor = !armor);
-            toggle(5, "Эффекты", () -> effects, () -> effects = !effects);
-            toggle(6, "Тотемы", () -> totems, () -> totems = !totems);
-            toggle(7, "Место смерти", () -> deathMark, () -> deathMark = !deathMark);
-        }
+        public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
+            super.render(g, mouseX, mouseY, delta);
+            int left = width / 2 - 120, top = height / 2 - 100;
+            g.fill(left, top, left + 240, top + 200, 0xE0102015);
+            g.fill(left, top, left + 240, top + 2, 0xFF55FF66);
+            g.drawCenteredString(font, "LeafClient", width / 2, top + 7, 0xFF55FF66);
 
-        private void toggle(int row, String name, java.util.function.BooleanSupplier on, Runnable flip) {
-            addRenderableWidget(Button.builder(label(name, on.getAsBoolean()), button -> {
-                flip.run();
-                save();
-                button.setMessage(label(name, on.getAsBoolean()));
-            }).bounds(width / 2 - 154 + (row % 2) * 158, height / 2 - 45 + (row / 2) * 24, 150, 20).build());
-        }
+            for (int i = 0; i < TABS.length; i++) {
+                int x = left + i * 60;
+                g.fill(x + 1, top + 20, x + 59, top + 34, i == tab ? 0xFF2E7D32 : 0xFF1B3322);
+                g.drawCenteredString(font, TABS[i], x + 30, top + 23, 0xFFFFFFFF);
+            }
 
-        private static Component label(String name, boolean on) {
-            return Component.literal(name + ": " + (on ? "ВКЛ" : "ВЫКЛ"));
+            int y = top + 40;
+            for (Module m : MODULES) {
+                if (m.tab != tab) continue;
+                g.fill(left + 6, y, left + 234, y + 16, m.on ? 0xFF2E7D32 : 0xFF26302A);
+                g.drawString(font, m.name, left + 11, y + 4, 0xFFFFFFFF);
+                g.drawString(font, m.on ? "ВКЛ" : "ВЫКЛ", left + 204, y + 4, 0xFFFFFFFF);
+                y += 18;
+                if (m != opened) continue;
+                for (Setting s : m.settings) {
+                    g.fill(left + 16, y, left + 234, y + 13, 0xFF17251B);
+                    g.drawString(font, s.name + ": " + s.options[s.value],
+                            left + 21, y + 3, 0xFFB9F6CA);
+                    y += 14;
+                }
+            }
+            g.drawCenteredString(font, "ЛКМ: вкл/выкл   ПКМ: настройки",
+                    width / 2, top + 188, 0xFF9E9E9E);
         }
 
         @Override
-        public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
-            super.render(graphics, mouseX, mouseY, delta);
-            graphics.drawCenteredString(font, title, width / 2, height / 2 - 60, 0xFFFFFFFF);
+        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+            double mx = event.x(), my = event.y();
+            int left = width / 2 - 120, top = height / 2 - 100;
+            if (mx < left || mx >= left + 240) return false;
+
+            if (my >= top + 20 && my < top + 34) {
+                tab = Math.min(TABS.length - 1, (int) ((mx - left) / 60));
+                opened = null;
+                return true;
+            }
+            int y = top + 40;
+            for (Module m : MODULES) {
+                if (m.tab != tab) continue;
+                if (my >= y && my < y + 16) {
+                    if (event.button() == 1) {
+                        opened = opened == m ? null : m;
+                    } else {
+                        m.on = !m.on;
+                        save();
+                    }
+                    return true;
+                }
+                y += 18;
+                if (m != opened) continue;
+                for (Setting s : m.settings) {
+                    if (my >= y && my < y + 13) {
+                        s.value = (s.value + 1) % s.options.length;
+                        save();
+                        return true;
+                    }
+                    y += 14;
+                }
+            }
+            return false;
         }
 
         @Override
