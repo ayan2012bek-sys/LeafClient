@@ -44,6 +44,7 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.EntityHitResult;
@@ -87,6 +88,7 @@ public class MyVisual implements ClientModInitializer {
         final int tab;
         final Setting[] settings;
         boolean on;
+        float anim;
         // x, y = -1: место по умолчанию; w = 0: сейчас не нарисован
         int x = -1, y = -1, w, h;
 
@@ -1110,22 +1112,47 @@ public class MyVisual implements ClientModInitializer {
         }
     }
 
+    // Прямоугольник с закруглёнными углами
+    static void round(GuiGraphics g, int x, int y, int w, int h, int r, int color) {
+        for (int i = 0; i < r; i++) {
+            double d = r - i - 0.5;
+            int inset = r - (int) Math.round(Math.sqrt(r * r - d * d));
+            g.fill(x + inset, y + i, x + w - inset, y + i + 1, color);
+            g.fill(x + inset, y + h - i - 1, x + w - inset, y + h - i, color);
+        }
+        g.fill(x, y + r, x + w, y + h - r, color);
+    }
+
     static class Menu extends Screen {
-        private int tab, scroll, maxScroll;
+        private static final String[] TITLES = {"Visuals", "HUD", "PvP", "FPS"};
+        private int tab, scroll, maxScroll, sideScroll, sideMax;
         private Module opened;
         private Hit sliding;
         private String query = "";
+        private EditBox search;
+        private float shift;
+        private final long openedAt = System.currentTimeMillis();
         private final List<Hit> hits = new ArrayList<>();
+        private final List<Hit> sideHits = new ArrayList<>();
 
         Menu() {
             super(Component.literal("LeafClient"));
         }
 
+        private int left() {
+            return width / 2 - 135 - (int) shift;
+        }
+
+        private int top() {
+            return height / 2 - 100;
+        }
+
         @Override
         protected void init() {
-            EditBox search = new EditBox(font, left() + 96, top() + 9, 232, 14,
+            search = new EditBox(font, left() + 164, top() + 11, 96, 10,
                     Component.literal("Поиск"));
-            search.setHint(Component.literal("Поиск функций..."));
+            search.setBordered(false);
+            search.setHint(Component.literal("Поиск..."));
             search.setValue(query);
             search.setResponder(text -> {
                 query = text.toLowerCase();
@@ -1134,104 +1161,114 @@ public class MyVisual implements ClientModInitializer {
             addRenderableWidget(search);
         }
 
-        private boolean visible(Module m) {
+        private boolean shown(Module m) {
             return query.isEmpty() ? m.tab == tab : m.name.toLowerCase().contains(query);
-        }
-
-        private int left() {
-            return width / 2 - 170;
-        }
-
-        private int top() {
-            return height / 2 - 105;
-        }
-
-        private static void card(GuiGraphics g, int x, int y, int w, int h, int color) {
-            g.fill(x + 2, y, x + w - 2, y + h, color);
-            g.fill(x, y + 2, x + 2, y + h - 2, color);
-            g.fill(x + w - 2, y + 2, x + w, y + h - 2, color);
         }
 
         @Override
         public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
             hits.clear();
+            sideHits.clear();
+            // Плавное смещение, когда сбоку открываются настройки
+            shift += ((opened == null ? 0 : 66) - shift) * 0.25f;
             int left = left(), top = top();
-            card(g, left, top, 340, 214, 0xF5141A12);
-            card(g, left + 4, top + 4, 80, 206, 0xFF1D2A18);
-            g.drawString(font, "LeafClient 2.3", left + 9, top + 11, 0xFFFFB627);
-            for (int i = 0; i < TABS.length; i++) {
-                int y = top + 32 + i * 22;
-                boolean active = query.isEmpty() && i == tab;
-                boolean hover = mouseX >= left + 8 && mouseX < left + 80
-                        && mouseY >= y && mouseY < y + 18;
-                card(g, left + 8, y, 72, 18,
-                        active ? 0xFFD9781E : hover ? 0xFF3D4A2C : 0xFF26351F);
-                g.drawString(font, TABS[i], left + 16, y + 5, 0xFFFFF3D6);
-            }
+            search.setX(left + 164);
+            float open = Math.min(1, (System.currentTimeMillis() - openedAt) / 180f);
+            g.fill(0, 0, width, height, (int) (open * 90) << 24);
 
-            g.enableScissor(left + 88, top + 29, left + 340, top + 208);
-            int y = top + 30 - scroll;
+            g.pose().pushMatrix();
+            g.pose().translate(0, (1 - open) * 14);
+            g.drawCenteredString(font, "🍂 LeafClient", left + 135, top - 16, 0xFFFF9F1C);
+            round(g, left, top, 270, 182, 8, 0xF2141211);
+            round(g, left + 6, top + 5, 258, 20, 6, 0xFF1F1B18);
+            g.drawString(font, query.isEmpty() ? TITLES[tab] : "Результаты",
+                    left + 14, top + 11, 0xFFFFF3D6);
+            round(g, left + 156, top + 7, 104, 16, 5, 0xFF2B2522);
+
+            g.enableScissor(left, top + 30, left + 270, top + 176);
+            int index = 0;
             for (Module m : MODULES) {
-                if (!visible(m)) continue;
-                boolean hover = mouseX >= left + 92 && mouseX < left + 336
-                        && mouseY >= y && mouseY < y + 20;
-                card(g, left + 92, y, 244, 20,
-                        m == opened ? 0xFF4A3420 : hover ? 0xFF33422A : 0xFF222E1D);
-                g.drawString(font, m.name, left + 99, y + 6, 0xFFFFFFFF);
-                if (m.settings.length > 0 || m == PEARL) {
-                    g.drawString(font, m == opened ? "▲" : "▼", left + 284, y + 6, 0xFF9E9E9E);
-                }
-                card(g, left + 304, y + 5, 24, 10, m.on ? 0xFFFF9F1C : 0xFF55504C);
-                int knob = m.on ? left + 318 : left + 306;
-                g.fill(knob, y + 6, knob + 8, y + 14, 0xFFFFFFFF);
-                hits.add(new Hit(left + 92, y, 244, 20, m, null, 0));
-                y += 23;
-                if (m == opened) y = drawSettings(g, m, y);
+                if (!shown(m)) continue;
+                int x = left + 8 + (index % 2) * 129;
+                int y = top + 31 + (index / 2) * 26 - scroll;
+                index++;
+                boolean hover = mouseX >= x && mouseX < x + 125 && mouseY >= y && mouseY < y + 22;
+                round(g, x, y, 125, 22, 5,
+                        m == opened ? 0xFF3B2A1C : hover ? 0xFF2D2723 : 0xFF1F1B18);
+                g.drawString(font, font.plainSubstrByWidth(m.name, 88), x + 7, y + 7,
+                        m.on ? 0xFFFFFFFF : 0xFF8D8680);
+                m.anim += ((m.on ? 1 : 0) - m.anim) * 0.3f;
+                round(g, x + 99, y + 6, 20, 10, 5, m.on ? 0xFFF28C28 : 0xFF46403B);
+                round(g, x + 100 + Math.round(m.anim * 10), y + 7, 8, 8, 4, 0xFFFFFFFF);
+                hits.add(new Hit(x, y, 125, 22, m, null, 0));
             }
             g.disableScissor();
-            maxScroll = Math.max(0, y + scroll - (top + 208));
+            maxScroll = Math.max(0, (index + 1) / 2 * 26 - 144);
             scroll = Math.min(scroll, maxScroll);
-            g.drawString(font, "ПКМ: настройки", left + 9, top + 196, 0xFF8A9A7A);
+
+            // Значки разделов снизу
+            Item[] icons = {Items.ENDER_EYE, Items.PAINTING, Items.DIAMOND_SWORD, Items.FEATHER};
+            round(g, left + 83, top + 187, 104, 24, 7, 0xF2141211);
+            for (int i = 0; i < icons.length; i++) {
+                int x = left + 87 + i * 25;
+                boolean active = query.isEmpty() && i == tab;
+                round(g, x, top + 189, 21, 20, 5, active ? 0xFFF28C28 : 0xFF1F1B18);
+                g.renderItem(new ItemStack(icons[i]), x + 3, top + 191);
+            }
+
+            if (opened != null) drawSide(g, left + 274, top);
+            g.pose().popMatrix();
             super.render(g, mouseX, mouseY, delta);
         }
 
-        private int drawSettings(GuiGraphics g, Module m, int y) {
-            int left = left();
-            for (Setting s : m.settings) {
+        private void drawSide(GuiGraphics g, int x, int top) {
+            round(g, x, top, 132, 182, 8, 0xF2141211);
+            g.drawString(font, font.plainSubstrByWidth(opened.name, 116), x + 8, top + 9, 0xFFFF9F1C);
+            g.enableScissor(x, top + 23, x + 132, top + 177);
+            int y = top + 26 - sideScroll;
+            for (Setting s : opened.settings) {
                 if (s.isSlider) {
-                    g.drawString(font, s.name + ": " + s.options[s.value],
-                            left + 100, y, 0xFFBBBBBB);
-                    int x = left + 100, w = 224;
-                    int knob = x + w * s.value / (s.options.length - 1);
-                    g.fill(x, y + 13, x + w, y + 15, 0xFF55504C);
-                    g.fill(x, y + 13, knob, y + 15, 0xFFFF8C1A);
-                    g.fill(knob - 2, y + 11, knob + 3, y + 17, 0xFFFFFFFF);
-                    hits.add(new Hit(x, y + 8, w, 12, m, s, -1));
-                    y += 23;
+                    g.drawString(font, font.plainSubstrByWidth(s.name, 92), x + 8, y, 0xFFCFC8C0);
+                    String value = s.options[s.value];
+                    g.drawString(font, value, x + 124 - font.width(value), y, 0xFFF28C28);
+                    int knob = x + 8 + 112 * s.value / (s.options.length - 1);
+                    round(g, x + 8, y + 13, 116, 3, 1, 0xFF46403B);
+                    g.fill(x + 8, y + 13, knob, y + 16, 0xFFF28C28);
+                    round(g, knob, y + 11, 7, 7, 3, 0xFFFFFFFF);
+                    sideHits.add(new Hit(x + 8, y + 9, 116, 12, opened, s, -1));
+                    y += 24;
                     continue;
                 }
-                g.drawString(font, s.name, left + 100, y, 0xFFBBBBBB);
-                y += 11;
-                int x = left + 100;
+                g.drawString(font, s.name, x + 8, y, 0xFFCFC8C0);
+                y += 12;
+                int cx = x + 8;
                 for (int i = 0; i < s.options.length; i++) {
                     int w = font.width(s.options[i]) + 10;
-                    if (x + w > left + 334) {
-                        x = left + 100;
+                    if (cx + w > x + 126) {
+                        cx = x + 8;
                         y += 16;
                     }
-                    card(g, x, y, w, 13, s.value == i ? 0xFFFF8C1A : 0xFF2A2421);
-                    g.drawString(font, s.options[i], x + 5, y + 3, 0xFFFFFFFF);
-                    hits.add(new Hit(x, y, w, 13, m, s, i));
-                    x += w + 4;
+                    round(g, cx, y, w, 13, 4, s.value == i ? 0xFFF28C28 : 0xFF2B2522);
+                    g.drawString(font, s.options[i], cx + 5, y + 3, 0xFFFFFFFF);
+                    sideHits.add(new Hit(cx, y, w, 13, opened, s, i));
+                    cx += w + 4;
                 }
-                y += 18;
+                y += 20;
             }
-            if (m == PEARL) {
-                g.drawString(font, "Может быть запрещено на сервере.", left + 100, y, 0xFFFF5555);
-                g.drawString(font, "Если не боишься за акк, юзай.", left + 100, y + 10, 0xFFFF5555);
-                y += 23;
+            if (opened == PEARL) {
+                String[] warning = {"Может быть", "запрещено на сервере.",
+                        "Если не боишься", "за акк, юзай."};
+                for (String text : warning) {
+                    g.drawString(font, text, x + 8, y, 0xFFFF5555);
+                    y += 10;
+                }
             }
-            return y;
+            if (opened.settings.length == 0 && opened != PEARL) {
+                g.drawString(font, "Нет настроек", x + 8, y, 0xFF8D8680);
+            }
+            g.disableScissor();
+            sideMax = Math.max(0, y + sideScroll - (top + 176));
+            sideScroll = Math.min(sideScroll, sideMax);
         }
 
         private void slide(Hit hit, double mx) {
@@ -1244,35 +1281,41 @@ public class MyVisual implements ClientModInitializer {
             if (super.mouseClicked(event, doubleClick)) return true;
             double mx = event.x(), my = event.y();
             int left = left(), top = top();
-            for (int i = 0; i < TABS.length; i++) {
-                int y = top + 32 + i * 22;
-                if (mx >= left + 8 && mx < left + 80 && my >= y && my < y + 18) {
+            for (int i = 0; i < 4; i++) {
+                int x = left + 87 + i * 25;
+                if (mx >= x && mx < x + 21 && my >= top + 189 && my < top + 209) {
                     tab = i;
                     scroll = 0;
                     opened = null;
-                    query = "";
-                    rebuildWidgets();
+                    search.setValue("");
                     return true;
                 }
             }
-            if (mx < left + 88 || my < top + 29 || my >= top + 208) return false;
+            if (my >= top + 23 && my < top + 177) {
+                for (Hit hit : sideHits) {
+                    if (!hit.contains(mx, my)) continue;
+                    if (hit.setting().isSlider) {
+                        sliding = hit;
+                        slide(hit, mx);
+                    } else {
+                        hit.setting().value = hit.option();
+                    }
+                    save();
+                    return true;
+                }
+            }
+            if (my < top + 30 || my >= top + 176) return false;
             for (Hit hit : hits) {
                 if (!hit.contains(mx, my)) continue;
                 Module m = hit.module();
-                if (hit.setting() == null) {
-                    if (event.button() == 1) {
-                        opened = opened == m ? null : m;
-                    } else {
-                        m.on = !m.on;
-                        if (m == PEARL && m.on) opened = m;
-                    }
-                } else if (hit.setting().isSlider) {
-                    sliding = hit;
-                    slide(hit, mx);
+                if (event.button() == 1) {
+                    opened = opened == m ? null : m;
+                    sideScroll = 0;
                 } else {
-                    hit.setting().value = hit.option();
+                    m.on = !m.on;
+                    if (m == PEARL && m.on) opened = m;
+                    save();
                 }
-                save();
                 return true;
             }
             return false;
@@ -1294,7 +1337,12 @@ public class MyVisual implements ClientModInitializer {
 
         @Override
         public boolean mouseScrolled(double mouseX, double mouseY, double horizontal, double vertical) {
-            scroll = Math.max(0, Math.min(maxScroll, scroll - (int) (vertical * 16)));
+            int step = (int) (vertical * 16);
+            if (opened != null && mouseX >= left() + 274) {
+                sideScroll = Math.max(0, Math.min(sideMax, sideScroll - step));
+            } else {
+                scroll = Math.max(0, Math.min(maxScroll, scroll - step));
+            }
             return true;
         }
 
