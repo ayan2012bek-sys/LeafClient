@@ -1,6 +1,8 @@
 package com.myvisual;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
@@ -12,7 +14,9 @@ import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.ChatScreen;
@@ -113,7 +117,10 @@ public class MyVisual implements ClientModInitializer {
                     "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16").slider());
     static final Module CROSS = new Module("cross", "Прицел", 1, true, color(1),
             new Setting("length", "Длина", 3, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10").slider(),
-            new Setting("width", "Толщина", 0, "1", "2", "3", "4").slider());
+            new Setting("width", "Толщина", 0, "1", "2", "3", "4").slider(),
+            new Setting("aim", "При наводке", 0, "Уголки", "Крестик", "Только цвет", "Нет"));
+    static final Module HITBOX = new Module("hitbox", "Подсветка хитбокса", 0, true, color(2));
+    static final Module XMARK = new Module("xmark", "Крестик попадания", 2, true, color(5));
     static final Module KEYS = new Module("keys", "Keystrokes", 1, true, color(5));
     static final Module FPS = new Module("fps", "FPS", 3, true, color(0));
     static final Module COORDS = new Module("coords", "Координаты", 1, true, color(5));
@@ -138,6 +145,21 @@ public class MyVisual implements ClientModInitializer {
     static final Module HITCOLOR = new Module("hitcolor", "Цвет удара", 0, true, color(3));
     static final Module PET = new Module("pet", "Питомец", 0, false,
             new Setting("type", "Кто", 0, "Тихоня", "Собака", "Кошка"));
+    static final Module HANDS = new Module("hands", "Руки и удар", 0, false,
+            new Setting("x", "Вправо / влево", 5, "-5", "-4", "-3", "-2", "-1", "0",
+                    "1", "2", "3", "4", "5").slider(),
+            new Setting("y", "Выше / ниже", 5, "-5", "-4", "-3", "-2", "-1", "0",
+                    "1", "2", "3", "4", "5").slider(),
+            new Setting("z", "Дальше / ближе", 5, "-5", "-4", "-3", "-2", "-1", "0",
+                    "1", "2", "3", "4", "5").slider(),
+            new Setting("swing", "Удар", 0, "Обычный", "Сверху", "Вращение", "Толчок"));
+    static final Module FRIENDS = new Module("friends", "Друзья (клавиша G)", 2, true,
+            new Setting("protect", "Не бить друзей", 1, "Да", "Нет"));
+    static final java.util.Set<String> friendNames = new java.util.TreeSet<>();
+    private static final Path FRIEND_FILE =
+            FabricLoader.getInstance().getConfigDir().resolve("leafclient_friends.txt");
+    static Vec3 petOffset = new Vec3(1.8, 0, 0);
+    static long petNextMove;
     static final Module TARGET = new Module("target", "Target HUD", 1, true, color(3));
     static final Module TRAIL = new Module("trail", "След из листьев", 0, true,
             new Setting("color", "Цвет", 0, "Осень", "Золото", "Зелень"),
@@ -173,11 +195,16 @@ public class MyVisual implements ClientModInitializer {
                 "key.myvisual.menu", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_RIGHT_SHIFT, category));
 
+        KeyMapping friendKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "key.myvisual.friend", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_G, category));
+        loadFriends();
         KeyMapping pearlKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "key.myvisual.pearl", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_R, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            while (friendKey.consumeClick()) toggleFriend(mc);
             boolean pearlPressed = false;
             while (pearlKey.consumeClick()) pearlPressed = true;
             while (openMenu.consumeClick()) {
@@ -224,6 +251,9 @@ public class MyVisual implements ClientModInitializer {
                 entity == pet ? InteractionResult.FAIL : InteractionResult.PASS);
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
             if (entity == pet) return InteractionResult.FAIL;
+            if (FRIENDS.on && FRIENDS.settings[0].value == 0 && isFriend(entity)) {
+                return InteractionResult.FAIL;
+            }
             if (world.isClientSide() && entity instanceof LivingEntity mob
                     && !(entity instanceof Player) && KILL.settings[3].value == 0) {
                 victim = mob;
@@ -378,6 +408,29 @@ public class MyVisual implements ClientModInitializer {
         int len = 2 + CROSS.settings[1].value;
         int t = 1 + CROSS.settings[2].value;
         int x = g.guiWidth() / 2 - t / 2, y = g.guiHeight() / 2 - t / 2;
+        int aim = CROSS.settings[3].value;
+        Minecraft mc = Minecraft.getInstance();
+        if (aim != 3 && mc.hitResult instanceof EntityHitResult hit
+                && hit.getEntity() instanceof LivingEntity target
+                && !target.isInvisible() && target != pet) {
+            color = 0xFFFF3333;
+            int cx = g.guiWidth() / 2, cy = g.guiHeight() / 2;
+            if (aim == 0) {
+                for (int dx : new int[] {-1, 1}) {
+                    for (int dy : new int[] {-1, 1}) {
+                        line(g, cx + dx * 7, cy + dy * 7, cx + dx * 3, cy + dy * 7, t, color);
+                        line(g, cx + dx * 7, cy + dy * 7, cx + dx * 7, cy + dy * 3, t, color);
+                    }
+                }
+                g.fill(cx - 1, cy - 1, cx + 1, cy + 1, color);
+                return;
+            }
+            if (aim == 1) {
+                line(g, cx - len - 2, cy - len - 2, cx + len + 2, cy + len + 2, t, color);
+                line(g, cx - len - 2, cy + len + 2, cx + len + 2, cy - len - 2, t, color);
+                return;
+            }
+        }
         g.fill(x - 2 - len, y, x - 2, y + t, color);
         g.fill(x + t + 2, y, x + t + 2 + len, y + t, color);
         g.fill(x, y - 2 - len, x + t, y - 2, color);
@@ -511,9 +564,13 @@ public class MyVisual implements ClientModInitializer {
             pet = null;
         }
         if (!PET.on) return;
-        Vec3 look = Vec3.directionFromRotation(0, mc.player.getYRot());
-        Vec3 goal = mc.player.position().add(look.scale(-1.6))
-                .add(-look.z * 0.9, kind == 0 ? 1.4 : 0, look.x * 0.9);
+        if (System.currentTimeMillis() > petNextMove) {
+            petNextMove = System.currentTimeMillis() + 2500 + (long) (Math.random() * 3000);
+            double angle = Math.random() * Math.PI * 2;
+            double radius = 1.8 + Math.random() * 2;
+            petOffset = new Vec3(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+        }
+        Vec3 goal = mc.player.position().add(petOffset).add(0, kind == 0 ? 1.4 : 0, 0);
         if (pet == null) {
             EntityType<?> type = kind == 0 ? EntityType.ALLAY
                     : kind == 1 ? EntityType.WOLF : EntityType.CAT;
@@ -528,9 +585,13 @@ public class MyVisual implements ClientModInitializer {
             return;
         }
         Vec3 now = pet.position();
-        Vec3 next = now.distanceTo(goal) > 12 ? goal : now.add(goal.subtract(now).scale(0.2));
+        Vec3 step = goal.subtract(now).scale(0.12);
+        if (step.length() > 0.35) step = step.normalize().scale(0.35);
+        Vec3 next = now.distanceTo(goal) > 14 ? goal : now.add(step);
         pet.setPos(next.x, next.y, next.z);
-        float yaw = mc.player.getYRot();
+        // Идёт: смотрит по ходу движения. Стоит: смотрит на тебя
+        Vec3 face = step.horizontalDistance() > 0.03 ? step : mc.player.position().subtract(next);
+        float yaw = (float) Math.toDegrees(Math.atan2(-face.x, face.z));
         pet.setYRot(yaw);
         pet.setYBodyRot(yaw);
         pet.setYHeadRot(yaw);
@@ -574,18 +635,91 @@ public class MyVisual implements ClientModInitializer {
         if (target instanceof AbstractClientPlayer other) {
             PlayerFaceRenderer.draw(g, other.getSkin(), x + 4, y + 5, 30);
         } else {
-            int scale = (int) (26 / Math.max(1, Math.max(target.getBbHeight(),
-                    target.getBbWidth())));
-            InventoryScreen.renderEntityInInventoryFollowsMouse(g, x + 2, y + 3, x + 36, y + 37,
-                    scale, 0.0625f, x + 19, y + 20, target);
+            // Крупный план: в рамку попадает только голова моба
+            int scale = (int) (28 / Math.max(0.35f, target.getBbWidth()));
+            InventoryScreen.renderEntityInInventoryFollowsMouse(g, x + 4, y + 5, x + 34, y + 35,
+                    scale, target.getEyeHeight() - target.getBbHeight() / 2,
+                    x + 19, y + 20, target);
         }
-        g.drawString(mc.font, mc.font.plainSubstrByWidth(target.getName().getString(), 98),
-                x + 39, y + 5, 0xFFFFFFFF);
+        String name = (isFriend(target) ? "[Друг] " : "") + target.getName().getString();
+        g.drawString(mc.font, mc.font.plainSubstrByWidth(name, 98),
+                x + 39, y + 5, isFriend(target) ? 0xFF55FF66 : 0xFFFFFFFF);
         g.drawString(mc.font, String.format("❤ %.1f  %.1f бл.", target.getHealth(),
                 mc.player.distanceTo(target)), x + 39, y + 17, color);
         float part = Math.max(0, Math.min(1, target.getHealth() / target.getMaxHealth()));
         g.fill(x + 39, y + 30, x + 135, y + 34, 0xFF3A332E);
         g.fill(x + 39, y + 30, x + 39 + (int) (96 * part), y + 34, color);
+    }
+
+    private static boolean isFriend(Entity entity) {
+        return entity instanceof Player && friendNames.contains(entity.getName().getString());
+    }
+
+    private static void toggleFriend(Minecraft mc) {
+        if (!FRIENDS.on || mc.player == null) return;
+        if (!(mc.hitResult instanceof EntityHitResult hit)
+                || !(hit.getEntity() instanceof Player other)) return;
+        String name = other.getName().getString();
+        boolean added = friendNames.add(name);
+        if (!added) friendNames.remove(name);
+        mc.player.displayClientMessage(Component.literal(
+                (added ? "Добавлен в друзья: " : "Убран из друзей: ") + name), true);
+        try {
+            Files.write(FRIEND_FILE, friendNames);
+        } catch (IOException e) {
+            System.err.println("LeafClient: друзья не сохранены: " + e);
+        }
+    }
+
+    private static void loadFriends() {
+        if (!Files.exists(FRIEND_FILE)) return;
+        try {
+            friendNames.addAll(Files.readAllLines(FRIEND_FILE));
+        } catch (IOException e) {
+            System.err.println("LeafClient: друзья не прочитаны: " + e);
+        }
+    }
+
+    // Вызывается из HandMixin перед отрисовкой руки
+    public static void handTransform(PoseStack pose, int side, float swing) {
+        if (!HANDS.on) return;
+        pose.translate((HANDS.settings[0].value - 5) * 0.08f * side,
+                (HANDS.settings[1].value - 5) * 0.08f,
+                (HANDS.settings[2].value - 5) * 0.08f);
+        int style = HANDS.settings[3].value;
+        if (style == 0 || swing <= 0) return;
+        float wave = (float) Math.sin(swing * Math.PI);
+        pose.translate(side * 0.56f, -0.52f, -0.72f);
+        if (style == 1) pose.mulPose(Axis.XP.rotationDegrees(-70 * wave));
+        if (style == 2) pose.mulPose(Axis.ZP.rotationDegrees(360 * swing * side));
+        if (style == 3) pose.translate(0, 0, -0.45f * wave);
+        pose.translate(-side * 0.56f, 0.52f, 0.72f);
+    }
+
+    // Только цель под прицелом: сквозь стены не видно, размер настоящий
+    private static void drawHitbox(GuiGraphics g, float partial) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!HITBOX.on || !(mc.hitResult instanceof EntityHitResult hit)) return;
+        if (!(hit.getEntity() instanceof LivingEntity target)) return;
+        if (target.isInvisible() || target == pet) return;
+
+        var box = target.getBoundingBox()
+                .move(target.getPosition(partial).subtract(target.position()));
+        float[][] points = new float[8][];
+        for (int i = 0; i < 8; i++) {
+            points[i] = project(g, new Vec3((i & 1) == 0 ? box.minX : box.maxX,
+                    (i & 2) == 0 ? box.minY : box.maxY,
+                    (i & 4) == 0 ? box.minZ : box.maxZ), partial);
+            if (points[i] == null) return;
+        }
+        int color = 0x99000000 | (COLORS[HITBOX.settings[0].value] & 0xFFFFFF);
+        for (int i = 0; i < 8; i++) {
+            for (int bit = 1; bit <= 4; bit *= 2) {
+                if ((i & bit) != 0) continue;
+                float[] a = points[i], b = points[i | bit];
+                line(g, a[0], a[1], b[0], b[1], 1, color);
+            }
+        }
     }
 
     private static float[] project(GuiGraphics g, Vec3 point, float partial) {
@@ -613,6 +747,18 @@ public class MyVisual implements ClientModInitializer {
 
         if (!mc.options.getCameraType().isFirstPerson()) return;
 
+        float partialTick = partial;
+        drawHitbox(g, partialTick);
+        if (XMARK.on && now - victimHit < 180) {
+            int cx = g.guiWidth() / 2, cy = g.guiHeight() / 2;
+            int color = COLORS[XMARK.settings[0].value];
+            for (int dx : new int[] {-1, 1}) {
+                for (int dy : new int[] {-1, 1}) {
+                    line(g, cx + dx * 4, cy + dy * 4, cx + dx * 9, cy + dy * 9, 1, color);
+                }
+            }
+        }
+
         if (JUMP.on && jumpPos != null && now - jumpStart < 700) {
             double radius = 0.3 + (now - jumpStart) / 500.0;
             for (int i = 0; i < 40; i++) {
@@ -623,12 +769,15 @@ public class MyVisual implements ClientModInitializer {
             }
         }
 
-        long duration = 500 + KILL.settings[1].value * 500L;
+        long duration = 1200 + KILL.settings[1].value * 500L;
         if (killPos == null || now - killStart > duration) return;
         float[] p = project(g, killPos, partial);
         if (p == null) return;
         float t = (now - killStart) / (float) duration;
-        float size = 0.6f + KILL.settings[2].value * 0.2f;
+        int guiScale = mc.getWindow().getGuiScale();
+        // Рисуем в настоящих пикселях экрана, чтобы края были гладкими
+        float size = (0.7f + KILL.settings[2].value * 0.3f)
+                * mc.getWindow().getHeight() / 900f / guiScale;
         g.pose().pushMatrix();
         g.pose().translate(p[0], p[1]);
         g.pose().scale(size, size);
@@ -636,97 +785,151 @@ public class MyVisual implements ClientModInitializer {
         g.pose().popMatrix();
     }
 
+    private static int fade(int color, float alpha) {
+        int a = (int) (Math.max(0, Math.min(1, alpha)) * (color >>> 24));
+        return (a << 24) | (color & 0xFFFFFF);
+    }
+
+    private static void oval(GuiGraphics g, float cx, float cy, float rx, float ry, int color) {
+        for (int dy = (int) -ry; dy < ry; dy++) {
+            float part = (dy + 0.5f) / ry;
+            int half = (int) (rx * Math.sqrt(Math.max(0, 1 - part * part)));
+            g.fill((int) cx - half, (int) cy + dy, (int) cx + half, (int) cy + dy + 1, color);
+        }
+    }
+
+    private static void glow(GuiGraphics g, float x, float y, float r, int color, float alpha) {
+        if (r < 2) return;
+        for (int i = 3; i >= 1; i--) {
+            oval(g, x, y, r * i / 3f, r * i / 3f, fade(color, alpha / (i + 0.5f)));
+        }
+    }
+
+    private static void line(GuiGraphics g, float x1, float y1, float x2, float y2,
+                             float width, int color) {
+        g.pose().pushMatrix();
+        g.pose().translate(x1, y1);
+        g.pose().rotate((float) Math.atan2(y2 - y1, x2 - x1));
+        int length = (int) Math.hypot(x2 - x1, y2 - y1);
+        g.fill(0, (int) (-width / 2), length, (int) (width / 2) + 1, color);
+        g.pose().popMatrix();
+    }
+
+    private static void leaf(GuiGraphics g, float x, float y, float angle, float size, int color) {
+        g.pose().pushMatrix();
+        g.pose().translate(x, y);
+        g.pose().rotate(angle);
+        oval(g, 0, 0, size, size * 0.5f, color);
+        g.fill((int) -size, 0, (int) (size * 1.4f), 2, fade(0xFF7A3E12, (color >>> 24) / 255f));
+        g.pose().popMatrix();
+    }
+
     // Центр (0, 0) это место смерти, t идёт от 0 до 1
     private static void drawKill(GuiGraphics g, int kind, float t) {
+        float out = Math.min(1, (1 - t) * 3);
         if (kind == 0) {
             if (t < 0.5f) {
-                int x = (int) (-(0.5f - t) * 600), y = (int) (-(0.5f - t) * 120);
-                g.fill(x - 16, y - 2, x + 14, y + 3, 0xFFEEEEEE);
-                g.fill(x - 4, y - 14, x + 3, y + 15, 0xFFBBBBBB);
-                g.fill(x - 16, y - 7, x - 12, y + 8, 0xFFFF8C1A);
-                for (int i = 1; i < 6; i++) box(g, x - 18 - i * 7, y, 2, 0x99FF8C1A);
+                float k = 0.5f - t;
+                float x = -k * 1400, y = -k * 360;
+                for (int i = 1; i < 14; i++) {
+                    oval(g, x - 70 - i * 26, y - i * 6, 22 - i, 22 - i, fade(0xAAFFFFFF, 1 - i / 14f));
+                }
+                line(g, x - 10, y, x - 55, y - 75, 26, 0xFFB8C2CC);
+                line(g, x - 10, y, x - 55, y + 75, 26, 0xFFB8C2CC);
+                line(g, x - 70, y, x - 95, y - 38, 14, 0xFFFF8C1A);
+                oval(g, x, y, 90, 20, 0xFFF2F5F8);
+                oval(g, x + 55, y - 5, 18, 9, 0xFF3A78C2);
             } else {
                 burst(g, (t - 0.5f) * 2);
             }
         } else if (kind == 1) {
-            for (int i = 0; i < 24; i++) {
+            for (int i = 0; i < 40; i++) {
                 double a = i * 2.4;
-                float dist = t * (30 + (i % 5) * 14);
-                box(g, (float) Math.cos(a) * dist,
-                        (float) Math.sin(a) * dist + t * t * 60, 2 + i % 3,
-                        i % 3 == 0 ? 0xFFC68E6B : i % 3 == 1 ? 0xFF2FA8A8 : 0xFF3B3F9E);
+                float dist = (float) Math.sqrt(t) * (90 + (i % 5) * 50);
+                float x = (float) Math.cos(a) * dist;
+                float y = (float) Math.sin(a) * dist + t * t * 260;
+                int color = i % 3 == 0 ? 0xFFC68E6B : i % 3 == 1 ? 0xFF2FA8A8 : 0xFF3B3F9E;
+                line(g, x, y, x + (float) Math.cos(a + t * 9) * 30,
+                        y + (float) Math.sin(a + t * 9) * 30, 16 + i % 3 * 6, fade(color, out));
             }
         } else if (kind == 2) {
             burst(g, t);
         } else if (kind == 3) {
             if (t < 0.45f) {
                 float k = 1 - t / 0.45f;
-                for (int i = 9; i > 0; i--) {
-                    box(g, k * 140 + i * 6, -k * 220 - i * 9, 7 - i / 2,
-                            i < 4 ? 0xFFFFC23D : 0x99E5531A);
+                for (int i = 14; i > 0; i--) {
+                    glow(g, k * 420 + i * 18, -k * 640 - i * 27, 56 - i * 3,
+                            i < 6 ? 0xFFFFC23D : 0xFFE5531A, 0.8f);
                 }
-                box(g, k * 140, -k * 220, 8, 0xFF6B3A1E);
+                oval(g, k * 420, -k * 640, 34, 34, 0xFF5A3018);
+                oval(g, k * 420 - 9, -k * 640 - 8, 11, 9, 0xFF8B5A2B);
             } else {
-                burst(g, (t - 0.45f) / 0.55f);
-                int ring = (int) ((t - 0.45f) * 120);
-                g.fill(-ring, 14, ring, 17, 0xAA8B5A2B);
+                float e = (t - 0.45f) / 0.55f;
+                burst(g, e);
+                oval(g, 0, 70, e * 380, e * 70, fade(0x99C98A4B, 1 - e));
             }
         } else if (kind == 4) {
-            if (t < 0.4f) {
-                int x = 0, y = -200;
-                for (int i = 0; i < 10; i++) {
-                    int nx = i == 9 ? 0 : (i % 2 == 0 ? 12 : -10);
-                    g.fill(Math.min(x, nx), y, Math.max(x, nx) + 2, y + 2, 0xFFBFE9FF);
-                    g.fill(nx - 1, y, nx + 3, y + 20, 0xFFFFFFFF);
+            if (t < 0.55f && (t < 0.2f || t > 0.28f)) {
+                float x = 0, y = 0;
+                for (int i = 1; i <= 12; i++) {
+                    float nx = (float) Math.sin(i * 12.9) * 55, ny = -i * 62;
+                    line(g, x, y, nx, ny, 34, 0x555FB8FF);
+                    line(g, x, y, nx, ny, 10, 0xFFFFFFFF);
+                    if (i % 3 == 0) line(g, nx, ny, nx + 90, ny + 70, 5, 0xCCBFE9FF);
                     x = nx;
-                    y += 20;
+                    y = ny;
                 }
             }
-            if (t < 0.6f) box(g, 0, 0, (int) (6 + t * 40), 0x55BFE9FF);
+            glow(g, 0, 0, 80 + t * 220, 0xFF9FD8FF, 1 - t);
         } else if (kind == 5) {
-            float open = Math.min(1, Math.min(t * 4, (1 - t) * 4));
-            for (int i = 0; i < 48; i++) {
-                double a = i * Math.PI / 12 + t * 10;
-                float r = open * (8 + i * 0.6f);
-                box(g, (float) Math.cos(a) * r, (float) Math.sin(a) * r * 1.4f, 2,
-                        i % 2 == 0 ? 0xFF9B4DFF : 0xFF4B1F8C);
+            float open = Math.max(0, Math.min(1, Math.min(t * 4, (1 - t) * 4)));
+            glow(g, 0, 0, 230 * open, 0xFF9B4DFF, 0.7f);
+            oval(g, 0, 0, 95 * open, 150 * open, 0xFF4B1F8C);
+            oval(g, 0, 0, 65 * open, 115 * open, 0xFF12001F);
+            for (int i = 0; i < 70; i++) {
+                float life = 1 - ((t * 2 + i / 70f) % 1);
+                double a = i * 2.4 + (1 - life) * 4;
+                float r = life * 260 * open;
+                glow(g, (float) Math.cos(a) * r * 0.75f, (float) Math.sin(a) * r, 12,
+                        0xFFD6A8FF, open);
             }
-            box(g, 0, 0, (int) (6 * open), 0xFF12001F);
         } else if (kind == 6) {
-            int[] colors = {0xFFFF8C1A, 0xFFE5531A, 0xFFFFC23D, 0xFF8B5A2B};
-            for (int i = 0; i < 40; i++) {
+            int[] colors = {0xFFFF8C1A, 0xFFE5531A, 0xFFFFC23D, 0xFFB5651D};
+            glow(g, 0, 0, 120 + t * 200, 0xFFFFB347, 0.7f - t * 1.5f);
+            for (int i = 0; i < 60; i++) {
                 double a = i * 2.4;
-                float dist = (float) Math.sqrt(t) * (25 + (i % 7) * 11);
-                float x = (float) (Math.cos(a) * dist + Math.sin(t * 9 + i) * 7);
-                float y = (float) (Math.sin(a) * dist) + t * t * 80;
-                g.pose().pushMatrix();
-                g.pose().translate(x, y);
-                g.pose().rotate(t * 8 + i);
-                g.fill(-4, -1, 4, 2, colors[i % 4]);
-                g.fill(-2, -3, 2, 4, colors[i % 4]);
-                g.pose().popMatrix();
+                float dist = (float) Math.sqrt(t) * (80 + (i % 7) * 45);
+                float x = (float) (Math.cos(a) * dist + Math.sin(t * 9 + i) * 26);
+                float y = (float) (Math.sin(a) * dist) + t * t * 330;
+                leaf(g, x, y, t * 7 + i, 16 + i % 4 * 5, fade(colors[i % 4], out));
             }
         } else {
-            int alpha = (int) (220 * (1 - t)) << 24;
-            int x = (int) (Math.sin(t * 12) * 10), y = (int) (-t * 110);
-            g.fill(x - 7, y - 14, x + 8, y - 11, alpha | 0xFFFFFF);
-            g.fill(x - 10, y - 11, x + 11, y + 10, alpha | 0xFFFFFF);
-            for (int leg = -10; leg < 11; leg += 9) {
-                g.fill(x + leg, y + 10, x + leg + 4, y + 16, alpha | 0xFFFFFF);
+            float x = (float) (Math.sin(t * 12) * 35), y = -t * 340;
+            int white = fade(0xD8EAF6FF, out);
+            glow(g, x, y, 130, 0xFFBFE9FF, 0.5f * out);
+            oval(g, x, y - 25, 55, 60, white);
+            g.fill((int) x - 55, (int) y - 25, (int) x + 55, (int) y + 45, white);
+            for (int i = -1; i <= 1; i++) {
+                oval(g, x + i * 37, y + 45, 19, 24 + (float) Math.sin(t * 20 + i) * 7, white);
             }
-            g.fill(x - 6, y - 6, x - 2, y, alpha);
-            g.fill(x + 3, y - 6, x + 7, y, alpha);
+            oval(g, x - 20, y - 28, 9, 14, fade(0xFF101820, out));
+            oval(g, x + 20, y - 28, 9, 14, fade(0xFF101820, out));
+            oval(g, x, y + 2, 10, 16, fade(0xFF101820, out));
         }
     }
 
     private static void burst(GuiGraphics g, float t) {
-        for (int i = 0; i < 32; i++) {
-            double a = i * Math.PI / 16;
-            float dist = t * (40 + (i % 4) * 15);
-            box(g, (float) Math.cos(a) * dist, (float) Math.sin(a) * dist,
-                    Math.max(1, (int) (5 * (1 - t))), i % 2 == 0 ? 0xFFFF8C1A : 0xFFFFDD33);
+        glow(g, 0, 0, 60 + t * 260, 0xFFFF8C1A, 1 - t);
+        glow(g, 0, 0, 40 + t * 130, 0xFFFFF0B0, 1 - t * 2);
+        for (int i = 0; i < 36; i++) {
+            double a = i * Math.PI / 18;
+            float dist = (float) Math.sqrt(t) * (170 + (i % 4) * 60);
+            float x = (float) Math.cos(a) * dist, y = (float) Math.sin(a) * dist;
+            line(g, x * 0.8f, y * 0.8f, x, y, 9 * (1 - t) + 2,
+                    fade(i % 2 == 0 ? 0xFFFF8C1A : 0xFFFFDD33, 1 - t));
+            if (i % 3 == 0) oval(g, x * 0.45f, y * 0.45f - t * 90, 30 * t + 8, 30 * t + 8,
+                    fade(0x88555555, 1 - t));
         }
-        if (t < 0.2f) box(g, 0, 0, 8 + (int) (t * 80), 0xAAFFFFFF);
     }
 
     private static void drawCombat(GuiGraphics g) {
@@ -782,22 +985,24 @@ public class MyVisual implements ClientModInitializer {
             list.add(e);
         }
         if (list.isEmpty()) return;
-        place(EFFECTS, 5, 135, 124, list.size() * 23);
+        place(EFFECTS, 5, 135, 112, list.size() * 24);
         int y = EFFECTS.y;
         for (MobEffectInstance e : list) {
             int sec = e.getDuration() / 20;
             String time = e.isInfiniteDuration() ? "∞"
                     : String.format("%d:%02d", sec / 60, sec % 60);
             String level = e.getAmplifier() > 0 ? " " + (e.getAmplifier() + 1) : "";
-            int color = 0xFF000000 | e.getEffect().value().getColor();
-            g.fill(EFFECTS.x, y, EFFECTS.x + 124, y + 21, 0xC0151210);
-            g.fill(EFFECTS.x, y, EFFECTS.x + 3, y + 21, color);
-            g.drawString(mc.font, e.getEffect().value().getDisplayName().getString() + level,
-                    EFFECTS.x + 7, y + 2, 0xFFFFFFFF);
             boolean ending = !e.isInfiniteDuration() && sec < 10;
-            g.drawString(mc.font, time, EFFECTS.x + 7, y + 11,
+            // Прозрачная плашка и значок эффекта из самой игры
+            g.fill(EFFECTS.x, y, EFFECTS.x + 112, y + 22, 0x40000000);
+            g.blitSprite(RenderPipelines.GUI_TEXTURED, Gui.getMobEffectSprite(e.getEffect()),
+                    EFFECTS.x + 2, y + 2, 18, 18);
+            g.drawString(mc.font, mc.font.plainSubstrByWidth(
+                    e.getEffect().value().getDisplayName().getString() + level, 86),
+                    EFFECTS.x + 23, y + 3, 0xFFFFFFFF);
+            g.drawString(mc.font, time, EFFECTS.x + 23, y + 13,
                     ending ? 0xFFFF5555 : COLORS[EFFECTS.settings[0].value]);
-            y += 23;
+            y += 24;
         }
     }
 
@@ -953,7 +1158,7 @@ public class MyVisual implements ClientModInitializer {
             int left = left(), top = top();
             card(g, left, top, 340, 214, 0xF5141A12);
             card(g, left + 4, top + 4, 80, 206, 0xFF1D2A18);
-            g.drawString(font, "LeafClient 2.1", left + 9, top + 11, 0xFFFFB627);
+            g.drawString(font, "LeafClient 2.3", left + 9, top + 11, 0xFFFFB627);
             for (int i = 0; i < TABS.length; i++) {
                 int y = top + 32 + i * 22;
                 boolean active = query.isEmpty() && i == tab;
