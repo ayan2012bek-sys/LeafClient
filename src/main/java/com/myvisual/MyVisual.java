@@ -23,6 +23,15 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ColorParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
@@ -95,13 +104,13 @@ public class MyVisual implements ClientModInitializer {
             new Setting("size", "Размер", 2, "1", "2", "3", "4", "5", "6", "7", "8", "9").slider(),
             new Setting("speed", "Вращение", 2, "0", "1", "2", "3", "4", "5").slider(),
             new Setting("shape", "Форма", 0, "Уголки", "Квадрат", "Ромб", "Череп"),
-            new Setting("info", "Ник и здоровье", 0, "Да", "Нет"),
-            new Setting("dist", "Расстояние", 0, "Да", "Нет"),
             new Setting("pulse", "Пульс при ударе", 0, "Да", "Нет"));
     static final Module SOUND = new Module("sound", "Звук удара", 0, true,
             new Setting("tone", "Тон", 1, "Низкий", "Средний", "Высокий"));
     static final Module WEATHER = new Module("weather", "Своя погода", 0, false,
-            new Setting("type", "Погода", 0, "Ясно", "Дождь", "Гроза", "Снег", "Осень"));
+            new Setting("type", "Погода", 0, "Ясно", "Дождь", "Гроза", "Снег", "Осень"),
+            new Setting("amount", "Количество", 7, "1", "2", "3", "4", "5",
+                    "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16").slider());
     static final Module CROSS = new Module("cross", "Прицел", 1, true, color(1),
             new Setting("length", "Длина", 3, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10").slider(),
             new Setting("width", "Толщина", 0, "1", "2", "3", "4").slider());
@@ -124,7 +133,12 @@ public class MyVisual implements ClientModInitializer {
             new Setting("type", "Вид", 0, "Самолёт", "Распад", "Взрыв", "Метеор",
                     "Молния", "Портал", "Листопад", "Призрак", "Случайно"),
             new Setting("time", "Длительность", 2, "1", "2", "3", "4", "5", "6").slider(),
-            new Setting("scale", "Размер", 2, "1", "2", "3", "4", "5").slider());
+            new Setting("scale", "Размер", 2, "1", "2", "3", "4", "5").slider(),
+            new Setting("mobs", "На мобах", 0, "Да", "Нет"));
+    static final Module HITCOLOR = new Module("hitcolor", "Цвет удара", 0, true, color(3));
+    static final Module PET = new Module("pet", "Питомец", 0, false,
+            new Setting("type", "Кто", 0, "Тихоня", "Собака", "Кошка"));
+    static final Module TARGET = new Module("target", "Target HUD", 1, true, color(3));
     static final Module TRAIL = new Module("trail", "След из листьев", 0, true,
             new Setting("color", "Цвет", 0, "Осень", "Золото", "Зелень"),
             new Setting("amount", "Количество", 1, "1", "2", "3", "4", "5").slider());
@@ -132,7 +146,9 @@ public class MyVisual implements ClientModInitializer {
     static final Module PEARL = new Module("pearl", "Бинд перки", 2, false);
 
     static int killKind;
-    static Player victim;
+    static LivingEntity pet;
+    static int petKind, appliedColor = 0xFFFF0000;
+    static LivingEntity victim;
     static long victimHit, killStart, jumpStart;
     static Vec3 killPos, jumpPos;
     static boolean wasOnGround = true, gaveVision;
@@ -182,6 +198,8 @@ public class MyVisual implements ClientModInitializer {
             }
             if (pearlPressed && PEARL.on && mc.screen == null) throwPearl(mc);
             extras(mc);
+            updatePet(mc);
+            updateHitColor(mc);
             if (mc.player.isDeadOrDying()) {
                 deathText = "Смерть: " + mc.player.blockPosition().toShortString();
             }
@@ -192,7 +210,8 @@ public class MyVisual implements ClientModInitializer {
                     weatherApplied = true;
                 }
                 int type = WEATHER.settings[0].value;
-                mc.level.setRainLevel(type == 1 || type == 2 ? 1 : 0);
+                mc.level.setRainLevel(type == 1 || type == 2
+                        ? Math.min(1, (WEATHER.settings[1].value + 1) / 8f) : 0);
                 mc.level.setThunderLevel(type == 2 ? 1 : 0);
             } else if (weatherApplied) {
                 mc.level.setRainLevel(oldRain);
@@ -201,7 +220,15 @@ public class MyVisual implements ClientModInitializer {
             }
         });
 
+        UseEntityCallback.EVENT.register((player, world, hand, entity, hit) ->
+                entity == pet ? InteractionResult.FAIL : InteractionResult.PASS);
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
+            if (entity == pet) return InteractionResult.FAIL;
+            if (world.isClientSide() && entity instanceof LivingEntity mob
+                    && !(entity instanceof Player) && KILL.settings[3].value == 0) {
+                victim = mob;
+                victimHit = System.currentTimeMillis();
+            }
             if (world.isClientSide() && entity instanceof Player) {
                 lastCombat = System.currentTimeMillis();
                 victim = (Player) entity;
@@ -305,7 +332,8 @@ public class MyVisual implements ClientModInitializer {
         Minecraft mc = Minecraft.getInstance();
         if (!MARKER.on || mc.player == null || !mc.options.getCameraType().isFirstPerson()) return;
         if (!(mc.hitResult instanceof EntityHitResult hit)) return;
-        if (!(hit.getEntity() instanceof Player target) || target.isInvisible()) return;
+        if (!(hit.getEntity() instanceof LivingEntity target) || target.isInvisible()
+                || target == pet) return;
 
         Vec3 to = target.getPosition(partial).add(0, target.getBbHeight() * 0.6, 0)
                 .subtract(mc.player.getEyePosition(partial));
@@ -325,7 +353,7 @@ public class MyVisual implements ClientModInitializer {
                 / (float) (8000 / speed) * (float) (Math.PI * 2);
 
         int shape = MARKER.settings[3].value;
-        if (MARKER.settings[6].value == 0) size += target.hurtTime / 2;
+        if (MARKER.settings[4].value == 0) size += target.hurtTime / 2;
 
         g.pose().pushMatrix();
         g.pose().translate(x, y);
@@ -343,17 +371,6 @@ public class MyVisual implements ClientModInitializer {
         }
         g.pose().popMatrix();
 
-        int textY = (int) y + size + 8;
-        if (MARKER.settings[4].value == 0) {
-            String line = target.getName().getString() + "  ❤ "
-                    + (int) Math.ceil(target.getHealth());
-            g.drawCenteredString(mc.font, line, (int) x, textY, 0xFFFFFFFF);
-            textY += 10;
-        }
-        if (MARKER.settings[5].value == 0) {
-            String line = String.format("%.1f бл.", mc.player.distanceTo(target));
-            g.drawCenteredString(mc.font, line, (int) x, textY, color);
-        }
     }
 
     private static void drawCrosshair(GuiGraphics g) {
@@ -384,6 +401,7 @@ public class MyVisual implements ClientModInitializer {
         if (KEYS.on) drawKeys(g);
         if (EFFECTS.on) drawEffects(g);
         if (ARMOR.on) drawArmor(g);
+        if (TARGET.on) drawTarget(g);
         if (INV.on) drawInventory(g);
         drawCombat(g);
     }
@@ -404,7 +422,7 @@ public class MyVisual implements ClientModInitializer {
         if (type < 3) return;
         var random = mc.level.getRandom();
         int[] autumn = {0xFFFF8C1A, 0xFFE5531A, 0xFFFFC23D};
-        for (int i = 0; i < (type == 3 ? 40 : 6); i++) {
+        for (int i = 0; i < (WEATHER.settings[1].value + 1) * (type == 3 ? 5 : 1); i++) {
             double x = mc.player.getX() + random.nextDouble() * 32 - 16;
             double y = mc.player.getY() + 2 + random.nextDouble() * 10;
             double z = mc.player.getZ() + random.nextDouble() * 32 - 16;
@@ -480,6 +498,94 @@ public class MyVisual implements ClientModInitializer {
             mc.player.removeEffect(MobEffects.NIGHT_VISION);
             gaveVision = false;
         }
+    }
+
+    // Питомец существует только в твоей игре, сервер о нём не знает
+    private static void updatePet(Minecraft mc) {
+        int kind = PET.settings[0].value;
+        if (pet != null && (!PET.on || pet.level() != mc.level || pet.isRemoved()
+                || kind != petKind)) {
+            if (pet.level() == mc.level) {
+                mc.level.removeEntity(pet.getId(), Entity.RemovalReason.DISCARDED);
+            }
+            pet = null;
+        }
+        if (!PET.on) return;
+        Vec3 look = Vec3.directionFromRotation(0, mc.player.getYRot());
+        Vec3 goal = mc.player.position().add(look.scale(-1.6))
+                .add(-look.z * 0.9, kind == 0 ? 1.4 : 0, look.x * 0.9);
+        if (pet == null) {
+            EntityType<?> type = kind == 0 ? EntityType.ALLAY
+                    : kind == 1 ? EntityType.WOLF : EntityType.CAT;
+            if (!(type.create(mc.level, EntitySpawnReason.LOAD) instanceof LivingEntity mob)) return;
+            pet = mob;
+            petKind = kind;
+            pet.setId(-7777);
+            pet.setNoGravity(true);
+            pet.setSilent(true);
+            pet.setPos(goal.x, goal.y, goal.z);
+            mc.level.addEntity(pet);
+            return;
+        }
+        Vec3 now = pet.position();
+        Vec3 next = now.distanceTo(goal) > 12 ? goal : now.add(goal.subtract(now).scale(0.2));
+        pet.setPos(next.x, next.y, next.z);
+        float yaw = mc.player.getYRot();
+        pet.setYRot(yaw);
+        pet.setYBodyRot(yaw);
+        pet.setYHeadRot(yaw);
+        pet.walkAnimation.update((float) Math.min(1, next.distanceTo(now) * 4), 0.4f, 1.0f);
+    }
+
+    // Меняет красную подсветку урона на выбранный цвет
+    private static void updateHitColor(Minecraft mc) {
+        int color = HITCOLOR.on ? COLORS[HITCOLOR.settings[0].value] : 0xFFFF0000;
+        if (color == appliedColor) return;
+        appliedColor = color;
+        try {
+            Object overlay = mc.gameRenderer.overlayTexture();
+            for (var field : overlay.getClass().getDeclaredFields()) {
+                if (field.getType() != DynamicTexture.class) continue;
+                field.setAccessible(true);
+                DynamicTexture texture = (DynamicTexture) field.get(overlay);
+                for (int y = 0; y < 8; y++) {
+                    for (int x = 0; x < 16; x++) {
+                        texture.getPixels().setPixel(x, y, 0xB2000000 | (color & 0xFFFFFF));
+                    }
+                }
+                texture.upload();
+            }
+        } catch (ReflectiveOperationException e) {
+            System.err.println("LeafClient: цвет удара не изменён: " + e);
+        }
+    }
+
+    private static void drawTarget(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!(mc.hitResult instanceof EntityHitResult hit)) return;
+        if (!(hit.getEntity() instanceof LivingEntity target)) return;
+        if (target == pet || target.isInvisible()) return;
+
+        place(TARGET, g.guiWidth() / 2 + 20, g.guiHeight() / 2 + 10, 140, 40);
+        int x = TARGET.x, y = TARGET.y;
+        int color = COLORS[TARGET.settings[0].value];
+        g.fill(x, y, x + 140, y + 40, 0xD0151210);
+        g.fill(x, y, x + 140, y + 1, color);
+        if (target instanceof AbstractClientPlayer other) {
+            PlayerFaceRenderer.draw(g, other.getSkin(), x + 4, y + 5, 30);
+        } else {
+            int scale = (int) (26 / Math.max(1, Math.max(target.getBbHeight(),
+                    target.getBbWidth())));
+            InventoryScreen.renderEntityInInventoryFollowsMouse(g, x + 2, y + 3, x + 36, y + 37,
+                    scale, 0.0625f, x + 19, y + 20, target);
+        }
+        g.drawString(mc.font, mc.font.plainSubstrByWidth(target.getName().getString(), 98),
+                x + 39, y + 5, 0xFFFFFFFF);
+        g.drawString(mc.font, String.format("❤ %.1f  %.1f бл.", target.getHealth(),
+                mc.player.distanceTo(target)), x + 39, y + 17, color);
+        float part = Math.max(0, Math.min(1, target.getHealth() / target.getMaxHealth()));
+        g.fill(x + 39, y + 30, x + 135, y + 34, 0xFF3A332E);
+        g.fill(x + 39, y + 30, x + 39 + (int) (96 * part), y + 34, color);
     }
 
     private static float[] project(GuiGraphics g, Vec3 point, float partial) {
@@ -847,7 +953,7 @@ public class MyVisual implements ClientModInitializer {
             int left = left(), top = top();
             card(g, left, top, 340, 214, 0xF5141A12);
             card(g, left + 4, top + 4, 80, 206, 0xFF1D2A18);
-            g.drawString(font, "LeafClient 2.0", left + 9, top + 11, 0xFFFFB627);
+            g.drawString(font, "LeafClient 2.1", left + 9, top + 11, 0xFFFFB627);
             for (int i = 0; i < TABS.length; i++) {
                 int y = top + 32 + i * 22;
                 boolean active = query.isEmpty() && i == tab;
